@@ -1,5 +1,6 @@
 import json
 import math
+import os
 import re
 import sqlite3
 from collections import defaultdict
@@ -9,7 +10,7 @@ from statistics import median
 from typing import Any
 
 
-DB_NAME = "food_competitor.db"
+DB_NAME = os.environ.get("CARTLY_DB_PATH", "food_competitor.db")
 
 
 def _valid_price_sql(price_expression: str) -> str:
