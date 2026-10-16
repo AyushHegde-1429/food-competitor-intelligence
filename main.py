@@ -1,4 +1,5 @@
 import json
+import sqlite3
 import sys
 import argparse
 from pathlib import Path
@@ -49,6 +50,10 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--restaurant")
     parser.add_argument("--location")
     parser.add_argument("--all", action="store_true", help="Collect every executable configuration in the catalog")
+    parser.add_argument("--evaluate-item-matches", metavar="JSON_FILE", help="Evaluate labeled item pairs from a JSON file")
+    parser.add_argument("--production-report", action="store_true", help="Generate a read-only production data validation report")
+    parser.add_argument("--production-database", help="SQLite source path for --production-report")
+    parser.add_argument("--production-report-output", default="reports/cartly_production_validation.md", help="Markdown output path for --production-report")
     args = parser.parse_args()
     selected = [args.platform, args.country, args.city, args.restaurant]
     if any(value is not None for value in selected) and not all(selected):
@@ -57,6 +62,10 @@ def _parse_args() -> argparse.Namespace:
         )
     if args.location is not None and not all(selected):
         parser.error("--location requires platform, country, city, and restaurant")
+    if args.production_report and (args.all or args.evaluate_item_matches or any(selected) or args.location):
+        parser.error("--production-report cannot be combined with collection or item-matching commands")
+    if not args.production_report and (args.production_database or args.production_report_output != "reports/cartly_production_validation.md"):
+        parser.error("--production-database and --production-report-output require --production-report")
     return args
 
 
@@ -74,7 +83,37 @@ def _selected_configuration(args: argparse.Namespace) -> CollectionConfiguration
 
 def main() -> int:
     args = _parse_args()
+
+    if args.production_report:
+        try:
+            from production_report import generate_production_validation_report
+
+            result = generate_production_validation_report(
+                database_path=args.production_database or "food_competitor.db",
+                report_path=args.production_report_output,
+            )
+            print(json.dumps(result, indent=2, ensure_ascii=False))
+        except (OSError, ValueError, sqlite3.Error, RuntimeError) as exc:
+            print(f"Production report generation failed: {exc}")
+            return 1
+        return 0
+
     create_database()
+
+    if args.evaluate_item_matches:
+        try:
+            from database import evaluate_labelled_item_pairs
+
+            with open(args.evaluate_item_matches, "r", encoding="utf-8") as file:
+                dataset = json.load(file)
+            pairs = dataset.get("pairs") if isinstance(dataset, dict) else dataset
+            if not isinstance(pairs, list):
+                raise ValueError("Evaluation JSON must be a list of labeled pairs or an object with a 'pairs' list")
+            print(json.dumps(evaluate_labelled_item_pairs(pairs), indent=2, ensure_ascii=False))
+        except (OSError, json.JSONDecodeError, ValueError) as exc:
+            print(f"Item matching evaluation failed: {exc}")
+            return 1
+        return 0
 
     if args.all:
         results = collect_all_configurations()

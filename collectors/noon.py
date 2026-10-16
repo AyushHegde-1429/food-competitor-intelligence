@@ -4,7 +4,8 @@ from urllib.parse import parse_qs, urlparse
 
 import httpx
 
-from collectors.base import BaseCollector
+from collectors.base import BaseCollector, CollectorParseError
+from collectors.pricing import parse_menu_price, parse_source_number
 from models import CollectionResult, Item, MenuItem
 
 
@@ -51,20 +52,35 @@ def _outlet_code(url: str) -> str:
     raise RuntimeError("No Noon outlet code was found in the configured public URL")
 
 
-def _find_item_price(menu_items: list[dict[str, Any]], target_name: str) -> float | None:
+def _find_item_price(menu_items: list[dict[str, Any]], target_name: str) -> float | str | None:
     target = _normalize_name(target_name)
     fallback_price: float | None = None
     for menu_item in menu_items:
         if _normalize_name(menu_item.get("name", "")) == target:
             price = menu_item.get("price")
             listing_price = menu_item.get("listingPrice")
-            if isinstance(price, (int, float)) and price > 0:
-                return float(price)
-            if isinstance(listing_price, (int, float)) and listing_price > 0:
-                return float(listing_price)
-            if isinstance(price, (int, float)):
-                fallback_price = float(price)
+            if price is not None and str(price).strip():
+                return parse_menu_price(price)
+            if listing_price is not None:
+                fallback_price = parse_menu_price(listing_price)
     return fallback_price
+
+
+def _source_open_status(data: dict[str, Any]) -> bool | None:
+    for key in ("isOpen", "is_open", "storeOpen", "store_open"):
+        value = data.get(key)
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, int) and value in (0, 1):
+            return bool(value)
+    status = data.get("status")
+    if isinstance(status, str):
+        normalized = status.strip().casefold()
+        if normalized in {"closed", "unavailable", "not available"}:
+            return False
+        if normalized in {"open", "available"}:
+            return True
+    return None
 
 
 def _zone_from_location(location: str) -> str:
@@ -109,13 +125,22 @@ def _get_guest_data(outlet_code: str, latitude: float, longitude: float) -> dict
                 timeout=60,
             )
             response.raise_for_status()
-            payload = response.json()
+            try:
+                payload = response.json()
+            except ValueError as exc:
+                raise CollectorParseError("Noon guest restaurant response was malformed JSON") from exc
+            if not isinstance(payload, dict):
+                raise CollectorParseError("Noon guest restaurant response was not a JSON object")
             data = payload.get("data", {})
             if payload.get("status") != "success" or not data:
                 raise RuntimeError(
                     "Noon guest restaurant response did not contain restaurant data"
                 )
+            if not isinstance(data, dict):
+                raise CollectorParseError("Noon guest restaurant data was not a JSON object")
             return data
+        except CollectorParseError:
+            raise
         except (httpx.HTTPError, RuntimeError) as exc:
             last_error = exc
     raise RuntimeError(f"Noon guest restaurant request failed: {last_error}")
@@ -132,7 +157,12 @@ def _get_catalog(zone: str, outlet_code: str) -> dict[str, Any] | None:
         try:
             response = httpx.get(url, headers=catalog_headers, timeout=90)
             response.raise_for_status()
-            catalog = response.json()
+            try:
+                catalog = response.json()
+            except ValueError as exc:
+                raise CollectorParseError("Noon catalog response was malformed JSON") from exc
+            if not isinstance(catalog, dict) or not isinstance(catalog.get("results", []), list):
+                raise CollectorParseError("Noon catalog response had an unexpected structure")
             record = next(
                 (
                     result
@@ -144,6 +174,8 @@ def _get_catalog(zone: str, outlet_code: str) -> dict[str, Any] | None:
             if record is None:
                 return None
             return record
+        except CollectorParseError:
+            raise
         except (httpx.HTTPError, RuntimeError) as exc:
             last_error = exc
     raise RuntimeError(f"Noon catalog request failed: {last_error}")
@@ -176,37 +208,49 @@ class NoonCollector(BaseCollector):
                 "Noon guest restaurant did not match the requested restaurant and location"
             )
 
-        menu_items = data.get("menu", {}).get("items", [])
+        store_open = _source_open_status(data)
+        menu_data = data.get("menu")
+        if menu_data is None and store_open is False:
+            menu_items = []
+            categories_data = []
+        elif not isinstance(menu_data, dict):
+            raise CollectorParseError("Noon menu payload was missing or malformed")
+        elif not isinstance(menu_data.get("items"), list):
+            if menu_data.get("items") is None and store_open is False:
+                menu_items = []
+                categories_data = menu_data.get("categories", [])
+            else:
+                raise CollectorParseError("Noon menu.items was missing or malformed")
+        else:
+            menu_items = menu_data["items"]
+            categories_data = menu_data.get("categories", [])
+            if not isinstance(categories_data, list):
+                raise CollectorParseError("Noon menu.categories was malformed")
+        if any(not isinstance(menu_item, dict) for menu_item in menu_items):
+            raise CollectorParseError("Noon menu.items contained a malformed record")
         categories = {
             category.get("categoryCode"): category.get("name")
-            for category in data.get("menu", {}).get("categories", [])
-            if category.get("categoryCode")
+            for category in categories_data
+            if isinstance(category, dict) and category.get("categoryCode")
         }
         collected_items = [
             Item(name=item_name, price_aed=_find_item_price(menu_items, item_name))
             for item_name in items
         ]
-        full_menu = [
-            MenuItem(
-                name=menu_item.get("name", ""),
-                price_aed=(
-                    float(menu_item["price"])
-                    if isinstance(menu_item.get("price"), (int, float))
-                    and menu_item["price"] > 0
-                    else (
-                        float(menu_item["listingPrice"])
-                        if isinstance(menu_item.get("listingPrice"), (int, float))
-                        and menu_item["listingPrice"] > 0
-                        else menu_item.get("price")
-                    )
-                ),
+        full_menu = []
+        for menu_item in menu_items:
+            if menu_item.get("itemType") != "main":
+                continue
+            raw_price = menu_item.get("price")
+            if raw_price is None or not str(raw_price).strip():
+                raw_price = menu_item.get("listingPrice")
+            full_menu.append(MenuItem(
+                name=str(menu_item.get("name") or ""),
+                price_aed=parse_menu_price(raw_price),
                 category=categories.get(menu_item.get("categoryCode")),
                 available=(not menu_item["isOos"] if "isOos" in menu_item else None),
                 platform_item_id=menu_item.get("itemCode"),
-            )
-            for menu_item in menu_items
-            if menu_item.get("name") and menu_item.get("itemType") == "main"
-        ]
+            ))
 
         discounts = data.get("discounts") or []
         flat_discounts = [
@@ -226,10 +270,14 @@ class NoonCollector(BaseCollector):
             menu_items=full_menu,
             delivery_fee_aed=data.get("deliveryFee"),
             service_fee_aed=None,
-            discount_aed=float(flat_discounts[0]) if flat_discounts else None,
+            discount_aed=parse_source_number(flat_discounts[0]) if flat_discounts else None,
             eta_minutes=(
                 str(data["minutesToDeliver"])
                 if data.get("minutesToDeliver") is not None
                 else (catalog_record or {}).get("delivery", {}).get("time")
             ),
+            store_open=store_open,
+            restaurant_status=(str(data["status"]) if data.get("status") is not None else None),
+            raw_status=(str(data["status"]) if data.get("status") is not None else None),
+            menu_status=("closed" if not full_menu and store_open is False else "empty" if not full_menu else "available"),
         )

@@ -41,15 +41,28 @@ Use an OS scheduler for daily runs. For Windows Task Scheduler, schedule `python
 python generate_report.py --restaurant "McDonald's" --country "UAE" --city "Dubai" --location "Dubai Silicon Oasis" --output "reports/mcdonalds.html"
 ```
 
+Regenerate the production validation report from the populated database explicitly:
+
+```powershell
+python main.py --production-report --production-database "$HOME\food-competitor-intelligence\food_competitor.db" --production-report-output reports/cartly_production_validation.md
+```
+
+The report command opens the source database read-only, analyzes a temporary SQLite backup, and writes only the Markdown report.
+
 ## API coverage
 
 Key endpoints include:
 
 - `/market-analysis`
 - `/data-quality`
+- `/health-report`
+- `/collection-health`
+- `/price-gap-analysis`
 - `/collection-runs`
 - `/item-matches`
 - `/item-matching/evaluation`
+- `POST /item-match-candidates/review`
+- `/item-match-candidates`
 - `/menu-parity`
 - `/price-history`
 - `/deal-intelligence`
@@ -57,12 +70,23 @@ Key endpoints include:
 - `/menu-intelligence`
 - `/cart/compare`
 - `/checkout-feedback`
+- `POST /checkout-validation`
+- `GET /checkout-validation`
 - `/saved-baskets`
+- `POST /saved-baskets/{basket_id}/compare`
 - `/restaurant-parity`
 
 ## Data pipeline
 
 The pipeline records snapshots, menu items, collection runs, canonical items, and deterministic item mappings. Unknown values remain `NULL` and are never fabricated.
+
+Evaluate item matching with a JSON file containing labeled pairs (`expected_match` must be a JSON boolean):
+
+```bash
+python main.py --evaluate-item-matches item_match_labels.json
+```
+
+The same dataset can be submitted as `{"pairs": [...]}` to `POST /item-matching/evaluation`. Evaluation predictions use exact normalized names only. `GET /item-match-candidates` returns deterministic suggestions for a specific restaurant, market, and location; suggestions are not mappings until explicitly confirmed through `POST /item-match-candidates/review`.
 
 ## Intelligence layer
 
@@ -75,6 +99,14 @@ The project supports:
 - menu parity and basket comparison
 - trust feedback and saved-basket foundations
 - restaurant parity monitoring
+
+`POST /checkout-validation` records a real platform checkout observation separately from ordinary feedback. `GET /checkout-validation` calculates accuracy metrics only from records explicitly written through this validation route; with none present, it returns `no real checkout validations yet`. `/cart/compare` adds an evidence-based `trust` explanation while retaining its existing fields and Cartly Score values.
+
+`POST /saved-baskets/{basket_id}/compare` stores a comparison-history snapshot and reports detected changes against the prior comparison. Its first call returns `no_previous_comparison`; it does not send notifications.
+
+`GET /price-gap-analysis` requires restaurant, country, city, location, `platform_a`, and `platform_b`; optional `days` and `item_limit` bound the historical window and returned item details. It uses valid available menu prices joined by confirmed `exact_normalized` mappings only. Snapshot pairs must be within 24 hours. A platform winner is reported only with at least three comparable items and a strict majority cheaper count; otherwise it is `null`.
+
+`GET /collection-health` summarizes stored run outcomes and snapshot evidence, including per-platform/per-restaurant status, failure streaks, freshness, output counts, item-count drops, and configured platform coverage. `GET /health-report` combines those findings with `/data-quality` checks. Its status is `unhealthy` when any errors exist, `warning` when warnings exist and there are no errors, otherwise `healthy`; no numeric health score is fabricated. `total_checks` counts rule groups, not rows or findings.
 
 ## Limitations
 

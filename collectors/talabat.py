@@ -4,7 +4,8 @@ from typing import Any
 
 import httpx
 
-from collectors.base import BaseCollector
+from collectors.base import BaseCollector, CollectorParseError
+from collectors.pricing import parse_menu_price, parse_source_number
 from models import CollectionResult, Item, MenuItem
 
 NEXT_DATA_PATTERN = re.compile(
@@ -23,39 +24,49 @@ DEFAULT_HEADERS = {
 
 
 def _parse_float(value: Any) -> float | None:
-    if value is None:
-        return None
-    if isinstance(value, (int, float)):
-        return float(value)
-    text = str(value).strip()
-    if not text:
-        return None
-    match = re.search(r"[\d.]+", text.replace(",", ""))
-    if not match:
-        return None
-    try:
-        return float(match.group())
-    except ValueError:
-        return None
+    return parse_source_number(value)
+
+
+def _source_open_status(restaurant_data: dict[str, Any]) -> bool | None:
+    for key in ("isOpen", "is_open", "storeOpen", "store_open"):
+        value = restaurant_data.get(key)
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, int) and value in (0, 1):
+            return bool(value)
+    status = restaurant_data.get("status")
+    if isinstance(status, str):
+        normalized = status.strip().casefold()
+        if normalized in {"closed", "unavailable", "not available"}:
+            return False
+        if normalized in {"open", "available"}:
+            return True
+    return None
 
 
 def _normalize_name(name: str) -> str:
     return re.sub(r"\s+", " ", name.strip().lower())
 
 
-def _find_item_price(menu_items: list[dict[str, Any]], target_name: str) -> float | None:
+def _find_item_price(menu_items: list[dict[str, Any]], target_name: str) -> float | str | None:
     normalized_target = _normalize_name(target_name)
     for menu_item in menu_items:
         if _normalize_name(menu_item.get("name", "")) == normalized_target:
-            return _parse_float(menu_item.get("price"))
+            return parse_menu_price(menu_item.get("price"))
     return None
 
 
 def _extract_next_data(html: str) -> dict[str, Any]:
     match = NEXT_DATA_PATTERN.search(html)
     if not match:
-        raise RuntimeError("Talabat page did not contain __NEXT_DATA__ (page structure may have changed)")
-    return json.loads(match.group(1))
+        raise CollectorParseError("Talabat page did not contain __NEXT_DATA__ (page structure may have changed)")
+    try:
+        payload = json.loads(match.group(1))
+    except json.JSONDecodeError as exc:
+        raise CollectorParseError("Talabat __NEXT_DATA__ was malformed JSON") from exc
+    if not isinstance(payload, dict):
+        raise CollectorParseError("Talabat __NEXT_DATA__ was not a JSON object")
+    return payload
 
 
 class TalabatCollector(BaseCollector):
@@ -79,12 +90,31 @@ class TalabatCollector(BaseCollector):
         response.raise_for_status()
 
         page_data = _extract_next_data(response.text)
-        menu_state = page_data.get("props", {}).get("pageProps", {}).get("initialMenuState", {})
+        props = page_data.get("props")
+        page_props = props.get("pageProps") if isinstance(props, dict) else None
+        menu_state = page_props.get("initialMenuState") if isinstance(page_props, dict) else None
+        if not isinstance(menu_state, dict):
+            raise CollectorParseError("Talabat initialMenuState was missing or malformed")
         restaurant_data = menu_state.get("restaurant", {})
-        menu_items = menu_state.get("menuData", {}).get("items", [])
 
-        if not restaurant_data:
-            raise RuntimeError("Talabat page loaded but restaurant data was missing")
+        if not isinstance(restaurant_data, dict) or not restaurant_data:
+            raise CollectorParseError("Talabat page loaded but restaurant data was missing or malformed")
+        store_open = _source_open_status(restaurant_data)
+        menu_data = menu_state.get("menuData")
+        if not isinstance(menu_data, dict):
+            if store_open is False:
+                menu_items = []
+            else:
+                raise CollectorParseError("Talabat menuData was missing or malformed")
+        elif not isinstance(menu_data.get("items"), list):
+            if menu_data.get("items") is None and store_open is False:
+                menu_items = []
+            else:
+                raise CollectorParseError("Talabat menuData.items was missing or malformed")
+        else:
+            menu_items = menu_data["items"]
+        if any(not isinstance(menu_item, dict) for menu_item in menu_items):
+            raise CollectorParseError("Talabat menuData.items contained a malformed record")
 
         collected_items = [
             Item(name=item_name, price_aed=_find_item_price(menu_items, item_name))
@@ -92,8 +122,8 @@ class TalabatCollector(BaseCollector):
         ]
         full_menu = [
             MenuItem(
-                name=menu_item.get("name", ""),
-                price_aed=_parse_float(menu_item.get("price")),
+                name=str(menu_item.get("name") or ""),
+                price_aed=parse_menu_price(menu_item.get("price")),
                 category=menu_item.get("sectionName"),
                 available=(
                     not menu_item["isOos"]
@@ -105,7 +135,6 @@ class TalabatCollector(BaseCollector):
                 ),
             )
             for menu_item in menu_items
-            if menu_item.get("name")
         ]
 
         delivery_fee = _parse_float(restaurant_data.get("deliveryFee"))
@@ -129,4 +158,8 @@ class TalabatCollector(BaseCollector):
             service_fee_aed=None,  # Only shown at checkout, not on menu page
             discount_aed=discount,
             eta_minutes=eta,
+            store_open=store_open,
+            restaurant_status=(str(restaurant_data["status"]) if restaurant_data.get("status") is not None else None),
+            raw_status=(str(restaurant_data["status"]) if restaurant_data.get("status") is not None else None),
+            menu_status=("closed" if not full_menu and store_open is False else "empty" if not full_menu else "available"),
         )

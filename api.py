@@ -1,9 +1,10 @@
 import sqlite3
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Literal
 
+import database as database_module
 from fastapi import FastAPI, HTTPException, Query
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, StrictBool, field_validator
 
 from collectors import get_collector, list_platforms
 from configurations import list_configurations
@@ -12,9 +13,14 @@ from database import (
     compare_basket,
     compare_menu_parity,
     get_competitive_price,
+    get_collection_health_report,
+    get_checkout_validation_summary,
     get_data_quality_report,
     get_deal_intelligence,
     get_market_analysis,
+    get_overall_health_report,
+    get_price_gap_analysis,
+    record_checkout_validation,
     get_menu_intelligence,
     compare_menus,
     create_database,
@@ -29,11 +35,15 @@ from database import (
     record_item_mapping,
     match_item_names,
     evaluate_item_mapping_results,
+    evaluate_labelled_item_pairs,
+    generate_item_match_candidates,
+    review_item_match_candidate,
     normalize_item_name,
     record_checkout_feedback,
     get_checkout_feedback_summary,
     save_basket,
     get_saved_basket,
+    compare_saved_basket,
     list_saved_baskets,
     update_basket,
     delete_basket,
@@ -180,6 +190,36 @@ class BasketPlatformResult(BaseModel):
     component_scores: dict[str, float | None]
     score_reasons: list[str]
     score_confidence: str
+    trust_confidence_level: str = "LOW"
+    confidence_reasons: list[str] = Field(default_factory=list)
+    unknown_cost_components: list[str] = Field(default_factory=list)
+    checkout_validation_evidence_exists: bool = False
+    checkout_validation_sample_count: int = 0
+
+
+class BasketTrustSummary(BaseModel):
+    confidence_level: str
+    confidence_reasons: list[str]
+    freshness_by_platform: dict[str, str | None]
+    unknown_cost_components_by_platform: dict[str, list[str]]
+    checkout_validation_evidence_exists: bool
+    checkout_validation_samples_by_platform: dict[str, int]
+    high_confidence_validation_minimum: int
+    trust_confidence_level: str = "LOW"
+    confidence_reasons: list[str] = Field(default_factory=list)
+    unknown_cost_components: list[str] = Field(default_factory=list)
+    checkout_validation_evidence_exists: bool = False
+    checkout_validation_sample_count: int = 0
+
+
+class BasketTrustSummary(BaseModel):
+    confidence_level: str
+    confidence_reasons: list[str]
+    freshness_by_platform: dict[str, str | None]
+    unknown_cost_components_by_platform: dict[str, list[str]]
+    checkout_validation_evidence_exists: bool
+    checkout_validation_samples_by_platform: dict[str, int]
+    high_confidence_validation_minimum: int
 
 
 class BasketComparisonResponse(BaseModel):
@@ -195,6 +235,8 @@ class BasketComparisonResponse(BaseModel):
     best_deal_platform: str | None
     savings: float | None
     comparison: BasketComparisonSummary
+    trust: BasketTrustSummary | None = None
+    trust: BasketTrustSummary | None = None
 
 
 class MenuParityPlatform(BaseModel):
@@ -371,12 +413,59 @@ class DataQualityResponse(BaseModel):
     status: str
     issue_count: int
     issues: list[dict[str, Any]]
+    total_checks: int = 0
+    checks_run: list[str] = Field(default_factory=list)
+    errors: int = 0
+    warnings: int = 0
+    informational_findings: int = 0
+    issue_breakdown_by_type: dict[str, int] = Field(default_factory=dict)
+    issue_breakdown_by_severity: dict[str, int] = Field(default_factory=dict)
+    affected_restaurants: list[str] = Field(default_factory=list)
+    affected_platforms: list[str] = Field(default_factory=list)
+    affected_locations: list[str] = Field(default_factory=list)
+    affected_snapshots: list[int] = Field(default_factory=list)
+    duplicate_classification_counts: dict[str, int] = Field(default_factory=dict)
+    duplicate_extra_record_count: int = 0
 
 
 class ItemMappingReviewRequest(BaseModel):
-    status: str
+    status: Literal["candidate", "confirmed", "rejected"]
     match_method: str = "manual"
     confidence: float | None = None
+
+
+class LabelledItemPair(BaseModel):
+    restaurant: str = Field(min_length=1)
+    location: str = Field(min_length=1)
+    platform_a: str = Field(min_length=1)
+    item_a: str = Field(min_length=1)
+    platform_b: str = Field(min_length=1)
+    item_b: str = Field(min_length=1)
+    expected_match: StrictBool
+
+    @field_validator("restaurant", "location", "platform_a", "item_a", "platform_b", "item_b")
+    @classmethod
+    def require_nonblank_pair_value(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("Labeled pair values must not be blank")
+        return normalized
+
+
+class ItemMatchingEvaluationRequest(BaseModel):
+    pairs: list[LabelledItemPair] = Field(default_factory=list)
+
+
+class ItemMatchCandidateReviewRequest(BaseModel):
+    restaurant: str = Field(min_length=1)
+    country: str = Field(min_length=1)
+    city: str = Field(min_length=1)
+    location: str = Field(min_length=1)
+    platform_a: str = Field(min_length=1)
+    item_a: str = Field(min_length=1)
+    platform_b: str = Field(min_length=1)
+    item_b: str = Field(min_length=1)
+    status: Literal["confirmed", "rejected"]
 
 
 class CheckoutFeedbackRequest(BaseModel):
@@ -388,6 +477,36 @@ class CheckoutFeedbackRequest(BaseModel):
     difference: float | None = None
     difference_percentage: float | None = None
     reason: str | None = None
+
+
+class CheckoutValidationRequest(BaseModel):
+    restaurant: str = Field(min_length=1)
+    country: str = Field(min_length=1)
+    city: str = Field(min_length=1)
+    location: str = Field(min_length=1)
+    platform: str = Field(min_length=1)
+    requested_items: list[BasketItemRequest] = Field(min_length=1)
+    cartly_known_total: float | None = None
+    actual_checkout_total: float | None = None
+    checkout_timestamp: str = Field(min_length=1)
+    cartly_components: dict[str, float | None] = Field(default_factory=dict)
+    actual_components: dict[str, float | None] = Field(default_factory=dict)
+    cartly_comparison_complete: bool = True
+
+
+class CheckoutValidationRequest(BaseModel):
+    restaurant: str = Field(min_length=1)
+    country: str = Field(min_length=1)
+    city: str = Field(min_length=1)
+    location: str = Field(min_length=1)
+    platform: str = Field(min_length=1)
+    requested_items: list[BasketItemRequest] = Field(min_length=1)
+    cartly_known_total: float | None = None
+    actual_checkout_total: float | None = None
+    checkout_timestamp: str = Field(min_length=1)
+    cartly_components: dict[str, float | None] = Field(default_factory=dict)
+    actual_components: dict[str, float | None] = Field(default_factory=dict)
+    cartly_comparison_complete: bool = True
 
 
 class SavedBasketRequest(BaseModel):
@@ -438,6 +557,46 @@ def data_quality() -> DataQualityResponse:
     return DataQualityResponse(**get_data_quality_report())
 
 
+@app.get("/health-report")
+def overall_health_report() -> dict[str, Any]:
+    return get_overall_health_report()
+
+
+@app.get("/collection-health")
+def collection_health(
+    platform: str | None = None,
+    restaurant: str | None = None,
+    country: str | None = None,
+    city: str | None = None,
+    location: str | None = None,
+) -> dict[str, Any]:
+    return get_collection_health_report(
+        platform=platform, restaurant=restaurant, country=country, city=city, location=location
+    )
+
+
+@app.get("/price-gap-analysis")
+def price_gap_analysis(
+    restaurant: str = Query(..., min_length=1),
+    country: str = Query(..., min_length=1),
+    city: str = Query(..., min_length=1),
+    location: str = Query(..., min_length=1),
+    platform_a: str = Query(..., min_length=1),
+    platform_b: str = Query(..., min_length=1),
+    days: int = Query(default=30, ge=1, le=365),
+    item_limit: int = Query(default=200, ge=1, le=500),
+) -> dict[str, Any]:
+    try:
+        return get_price_gap_analysis(
+            restaurant=restaurant, country=country, city=city, location=location,
+            platform_a=platform_a, platform_b=platform_b, days=days, item_limit=item_limit,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except sqlite3.Error as exc:
+        raise HTTPException(status_code=500, detail="Price-gap analysis failed") from exc
+
+
 @app.get("/collection-runs")
 def collection_runs(limit: int = Query(default=50, ge=1, le=500)) -> list[dict[str, Any]]:
     return get_collection_runs(limit=limit)
@@ -460,6 +619,74 @@ def checkout_feedback(request: CheckoutFeedbackRequest) -> dict[str, Any]:
 @app.get("/checkout-feedback")
 def checkout_feedback_summary() -> dict[str, Any]:
     return get_checkout_feedback_summary()
+
+
+@app.post("/checkout-validation")
+def checkout_validation(request: CheckoutValidationRequest) -> dict[str, Any]:
+    try:
+        return record_checkout_validation(
+            restaurant=request.restaurant,
+            country=request.country,
+            city=request.city,
+            location=request.location,
+            platform=request.platform,
+            requested_items=[item.model_dump() for item in request.requested_items],
+            cartly_known_total=request.cartly_known_total,
+            actual_checkout_total=request.actual_checkout_total,
+            checkout_timestamp=request.checkout_timestamp,
+            cartly_components=request.cartly_components,
+            actual_components=request.actual_components,
+            cartly_comparison_complete=request.cartly_comparison_complete,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.get("/checkout-validation")
+def checkout_validation_summary(
+    restaurant: str | None = None,
+    country: str | None = None,
+    city: str | None = None,
+    location: str | None = None,
+    platform: str | None = None,
+) -> dict[str, Any]:
+    return get_checkout_validation_summary(
+        restaurant=restaurant, country=country, city=city, location=location, platform=platform
+    )
+
+
+@app.post("/checkout-validation")
+def checkout_validation(request: CheckoutValidationRequest) -> dict[str, Any]:
+    try:
+        return record_checkout_validation(
+            restaurant=request.restaurant,
+            country=request.country,
+            city=request.city,
+            location=request.location,
+            platform=request.platform,
+            requested_items=[item.model_dump() for item in request.requested_items],
+            cartly_known_total=request.cartly_known_total,
+            actual_checkout_total=request.actual_checkout_total,
+            checkout_timestamp=request.checkout_timestamp,
+            cartly_components=request.cartly_components,
+            actual_components=request.actual_components,
+            cartly_comparison_complete=request.cartly_comparison_complete,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.get("/checkout-validation")
+def checkout_validation_summary(
+    restaurant: str | None = None,
+    country: str | None = None,
+    city: str | None = None,
+    location: str | None = None,
+    platform: str | None = None,
+) -> dict[str, Any]:
+    return get_checkout_validation_summary(
+        restaurant=restaurant, country=country, city=city, location=location, platform=platform
+    )
 
 
 @app.post("/saved-baskets")
@@ -492,6 +719,26 @@ def saved_basket(basket_id: int) -> dict[str, Any]:
     if basket is None:
         raise HTTPException(status_code=404, detail="Saved basket not found")
     return basket
+
+
+@app.post("/saved-baskets/{basket_id}/compare")
+def compare_saved_basket_endpoint(basket_id: int) -> dict[str, Any]:
+    try:
+        return compare_saved_basket(basket_id=basket_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except sqlite3.Error as exc:
+        raise HTTPException(status_code=500, detail="Saved-basket comparison failed") from exc
+
+
+@app.post("/saved-baskets/{basket_id}/compare")
+def compare_saved_basket_endpoint(basket_id: int) -> dict[str, Any]:
+    try:
+        return compare_saved_basket(basket_id=basket_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except sqlite3.Error as exc:
+        raise HTTPException(status_code=500, detail="Saved-basket comparison failed") from exc
 
 
 @app.put("/saved-baskets/{basket_id}")
@@ -536,7 +783,7 @@ def item_matches(
     platform: str | None = None,
     status: str | None = None,
 ) -> list[dict[str, Any]]:
-    conn = sqlite3.connect("food_competitor.db")
+    conn = sqlite3.connect(database_module.DB_NAME)
     conn.row_factory = sqlite3.Row
     try:
         where = []
@@ -571,7 +818,7 @@ def item_mapping_manual_review(
     request: ItemMappingReviewRequest,
     mapping_id: int = Query(..., ge=1),
 ) -> dict[str, Any]:
-    conn = sqlite3.connect("food_competitor.db")
+    conn = sqlite3.connect(database_module.DB_NAME)
     try:
         conn.execute(
             "UPDATE item_mappings SET status = ?, match_method = ?, confidence = ?, updated_at = ? WHERE id = ?",
@@ -594,12 +841,50 @@ def item_matching_evaluation(
     true_positives: int = Query(default=0, ge=0),
     false_positives: int = Query(default=0, ge=0),
     false_negatives: int = Query(default=0, ge=0),
-) -> dict[str, float]:
-    return evaluate_item_mapping_results(
-        true_positives=true_positives,
-        false_positives=false_positives,
-        false_negatives=false_negatives,
+) -> dict[str, Any]:
+    return {
+        "status": "unverified",
+        "source": "caller_supplied_counts",
+        "warning": "Arithmetic from supplied counts is not an evaluation against labeled item pairs.",
+        **evaluate_item_mapping_results(
+            true_positives=true_positives,
+            false_positives=false_positives,
+            false_negatives=false_negatives,
+        ),
+    }
+
+
+@app.post("/item-matching/evaluation")
+def evaluate_labelled_item_matching(request: ItemMatchingEvaluationRequest) -> dict[str, Any]:
+    try:
+        return evaluate_labelled_item_pairs([pair.model_dump() for pair in request.pairs])
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.get("/item-match-candidates")
+def item_match_candidates(
+    restaurant: str = Query(..., min_length=1),
+    country: str = Query(..., min_length=1),
+    city: str = Query(..., min_length=1),
+    location: str = Query(..., min_length=1),
+    limit: int = Query(default=200, ge=1, le=1000),
+) -> list[dict[str, Any]]:
+    return generate_item_match_candidates(
+        restaurant=restaurant,
+        country=country,
+        city=city,
+        location=location,
+        limit=limit,
     )
+
+
+@app.post("/item-match-candidates/review")
+def review_item_match_candidate_endpoint(request: ItemMatchCandidateReviewRequest) -> dict[str, Any]:
+    try:
+        return review_item_match_candidate(**request.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @app.get("/platforms")

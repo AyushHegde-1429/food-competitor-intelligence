@@ -5,12 +5,12 @@ from pydantic import BaseModel, Field
 
 class Item(BaseModel):
     name: str
-    price_aed: float | None
+    price_aed: float | str | None
 
 
 class MenuItem(BaseModel):
     name: str
-    price_aed: float | None
+    price_aed: float | str | None
     category: str | None = None
     available: bool | None = None
     platform_item_id: str | None = None
@@ -36,6 +36,7 @@ class CollectionResult(BaseModel):
     promotion_text: str | None = None
     promotion_type: str | None = None
     raw_status: str | None = None
+    menu_status: str | None = None
 
     def to_dict(self) -> dict:
         return self.model_dump()
