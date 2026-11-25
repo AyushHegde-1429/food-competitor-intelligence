@@ -6,3 +6,12 @@ __pycache__/
 output/
 _probe_*.py
 _next_data.json
+*.sqlite
+*.sqlite3
+*.csv
+snapshots/
+exports/
+reports/*.json
+node_modules/
+dist/
+.env*
