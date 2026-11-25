@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 import database
 import api
+import main
 from collectors.base import CollectorParseError
 from collectors.noon import NoonCollector
 from collectors.pricing import parse_menu_price, parse_source_number
@@ -134,13 +135,21 @@ class DataQualityHardeningTests(unittest.TestCase):
         self.assertTrue(any(issue.get("price_issue_reason") == "non_positive_source_value" for issue in invalid))
         self.assertTrue(any(issue.get("price_issue_reason") == "non_finite_source_value" for issue in invalid))
         self.assertEqual(database.get_price_history(
-            restaurant=config.restaurant, item="Listed Zero", platform=config.platform, days=3650,
+            restaurant=config.restaurant, country=config.country, city=config.city,
+            location=config.location, item="Listed Zero", platform=config.platform, days=3650,
         ), [])
         self.assertEqual(database.get_price_history(
-            restaurant=config.restaurant, item="Listed Negative", platform=config.platform, days=3650,
+            restaurant=config.restaurant, country=config.country, city=config.city,
+            location=config.location, item="Listed Negative", platform=config.platform, days=3650,
         ), [])
         analytics = database.get_analytics()
         self.assertEqual(analytics["number_of_price_observations"], 1)
+
+    def test_collection_validation_preserves_unknown_price_and_availability(self):
+        database.validate_collection_data({
+            "items": [{"name": "Requested Item", "price_aed": None}],
+            "menu_items": [{"name": "Unknown Item", "price_aed": None, "available": None}],
+        })
 
     def test_legacy_closed_empty_and_parser_failure_are_distinguished(self):
         config = self._configuration(executable=True)
@@ -271,6 +280,176 @@ class DataQualityHardeningTests(unittest.TestCase):
 
                 _get_guest_data("TEST", 25, 55)
         request.assert_called_once()
+
+    def test_invalid_collection_price_is_failed_before_snapshot_persistence(self):
+        configuration = SimpleNamespace(
+            platform="Talabat", country="UAE", city="Dubai", restaurant="Invalid Price Cafe",
+            location="Marina", url="https://example.test", items=(),
+        )
+        payload = {
+            "platform": configuration.platform, "country": configuration.country,
+            "city": configuration.city, "restaurant": configuration.restaurant,
+            "location": configuration.location, "collected_at": datetime.now(timezone.utc).isoformat(),
+            "items": [], "menu_items": [{"name": "Bad Burger", "price_aed": -2, "available": True}],
+            "delivery_fee_aed": None, "service_fee_aed": None, "discount_aed": None,
+            "rating": None, "eta_minutes": None,
+        }
+        collection_result = SimpleNamespace(
+            to_dict=lambda: payload, menu_status="available", menu_items=payload["menu_items"],
+        )
+        collector = SimpleNamespace(collect=lambda **kwargs: collection_result)
+        with patch("collectors.get_collector", return_value=collector):
+            result = database.execute_collection_run(configuration=configuration)
+
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("invalid price", result["error"])
+        self.assertEqual(database.list_snapshots(restaurant=configuration.restaurant), [])
+        self.assertEqual(database.get_collection_runs(limit=1)[0]["status"], "failed")
+
+        database.save_data({
+            "platform": configuration.platform, "country": configuration.country,
+            "city": configuration.city, "restaurant": configuration.restaurant,
+            "location": configuration.location, "rating": None,
+            "delivery_fee_aed": None, "service_fee_aed": None, "discount_aed": None,
+            "eta_minutes": None, "collected_at": datetime.now(timezone.utc).isoformat(),
+            "items": [{"name": "Burger", "price_aed": 10}],
+            "menu_items": [{"name": "Burger", "price_aed": 10, "available": True}],
+        })
+        with patch("api.get_collector", return_value=collector), TestClient(api.app) as client:
+            response = client.post("/collections", json={
+                "platform": configuration.platform, "country": configuration.country,
+                "city": configuration.city, "restaurant": configuration.restaurant,
+                "location": configuration.location, "url": configuration.url, "items": [],
+            })
+        self.assertEqual(response.status_code, 502)
+        self.assertEqual(len(database.list_snapshots(restaurant=configuration.restaurant)), 1)
+        self.assertEqual(database.get_collection_runs(limit=1)[0]["status"], "failed")
+        comparison = database.compare_basket(
+            restaurant=configuration.restaurant, country=configuration.country,
+            city=configuration.city, location=configuration.location,
+            items=[{"name": "Burger", "quantity": 1}],
+        )
+        talabat = next(row for row in comparison["platforms"] if row["platform"] == "Talabat")
+        self.assertFalse(talabat["available"])
+        self.assertEqual(talabat["current_availability"], "collection_failed")
+
+    def test_cli_rejects_invalid_prices_before_reporting_success_or_saving(self):
+        configuration = SimpleNamespace(
+            platform="Talabat", country="UAE", city="Dubai", restaurant="CLI Price Cafe",
+            location="Marina", url="https://example.test", items=(),
+        )
+        payload = {
+            "items": [], "menu_items": [{"name": "Bad Burger", "price_aed": 0, "available": True}],
+        }
+        collector = SimpleNamespace(
+            collect=lambda **kwargs: SimpleNamespace(to_dict=lambda: payload),
+        )
+        database.save_data({
+            "platform": configuration.platform, "country": configuration.country,
+            "city": configuration.city, "restaurant": configuration.restaurant,
+            "location": configuration.location, "rating": None,
+            "delivery_fee_aed": None, "service_fee_aed": None, "discount_aed": None,
+            "eta_minutes": None, "collected_at": (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat(),
+            "items": [{"name": "Burger", "price_aed": 10}],
+            "menu_items": [{"name": "Burger", "price_aed": 10, "available": True}],
+        })
+        with patch("sys.argv", ["main.py"]), \
+                patch.object(main, "_selected_configuration", return_value=configuration), \
+                patch.object(main, "create_database"), \
+                patch.object(main, "get_collector", return_value=collector), \
+                patch.object(main, "save_data") as save_data:
+            self.assertEqual(main.main(), 1)
+        save_data.assert_not_called()
+        self.assertEqual(database.get_collection_runs(limit=1)[0]["status"], "failed")
+        comparison = database.compare_basket(
+            restaurant=configuration.restaurant, country=configuration.country,
+            city=configuration.city, location=configuration.location,
+            items=[{"name": "Burger", "quantity": 1}],
+        )
+        talabat = next(row for row in comparison["platforms"] if row["platform"] == "Talabat")
+        self.assertFalse(talabat["available"])
+        self.assertEqual(talabat["current_availability"], "collection_failed")
+
+    def test_collection_snapshot_uses_configured_identity_and_location(self):
+        configuration = SimpleNamespace(
+            platform="Test Platform", country="UAE", city="Dubai", restaurant="Configured Cafe",
+            location="Marina", url="https://example.test", items=(),
+        )
+        payload = {
+            "platform": "Wrong Platform", "country": "Other Country", "city": "Other City",
+            "restaurant": "Different Source Restaurant", "location": "New Marina",
+            "collected_at": datetime.now(timezone.utc).isoformat(), "items": [],
+            "menu_items": [{"name": "Burger", "price_aed": 10, "available": True}],
+            "delivery_fee_aed": None, "service_fee_aed": None, "discount_aed": None,
+            "rating": None, "eta_minutes": None,
+        }
+        collection_result = SimpleNamespace(
+            to_dict=lambda: payload, menu_status="available", menu_items=payload["menu_items"],
+        )
+        collector = SimpleNamespace(collect=lambda **kwargs: collection_result)
+        with patch("collectors.get_collector", return_value=collector):
+            result = database.execute_collection_run(configuration=configuration)
+
+        self.assertEqual(result["status"], "success", result)
+        snapshot = database.get_snapshot(result["snapshot_id"])
+        self.assertEqual(snapshot["platform"], configuration.platform)
+        self.assertEqual(snapshot["country"], configuration.country)
+        self.assertEqual(snapshot["city"], configuration.city)
+        self.assertEqual(snapshot["restaurant"], configuration.restaurant)
+        self.assertEqual(snapshot["location"], configuration.location)
+
+    def test_collection_with_unnamed_menu_item_is_not_reported_successful(self):
+        configuration = SimpleNamespace(
+            platform="Talabat", country="UAE", city="Dubai", restaurant="Unnamed Item Cafe",
+            location="Marina", url="https://example.test", items=(),
+        )
+        payload = {
+            "platform": configuration.platform, "country": configuration.country,
+            "city": configuration.city, "restaurant": configuration.restaurant,
+            "location": configuration.location, "collected_at": datetime.now(timezone.utc).isoformat(),
+            "items": [], "menu_items": [{"name": "  ", "price_aed": 10, "available": True}],
+            "delivery_fee_aed": None, "service_fee_aed": None, "discount_aed": None,
+            "rating": None, "eta_minutes": None,
+        }
+        result_value = SimpleNamespace(
+            to_dict=lambda: payload, menu_status="available", menu_items=payload["menu_items"],
+        )
+        collector = SimpleNamespace(collect=lambda **kwargs: result_value)
+        with patch("collectors.get_collector", return_value=collector):
+            result = database.execute_collection_run(configuration=configuration)
+
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("without a name", result["error"])
+        self.assertEqual(database.list_snapshots(restaurant=configuration.restaurant), [])
+
+    def test_html_error_page_is_rejected_as_a_collector_parse_failure(self):
+        response = SimpleNamespace(text="<html><title>Access denied</title></html>", raise_for_status=lambda: None)
+        with patch("collectors.talabat.httpx.get", return_value=response):
+            with self.assertRaises(CollectorParseError):
+                TalabatCollector().collect(
+                    platform="Talabat", country="UAE", city="Dubai", restaurant="Parser Cafe",
+                    location="Marina", url="https://example.test/restaurant", items=[],
+                )
+
+    def test_large_price_jump_is_flagged_in_data_quality_report(self):
+        config = self._configuration(executable=True)
+        first_time = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+        second_time = datetime.now(timezone.utc).isoformat()
+        self._snapshot(
+            config, collected_at=first_time, menu_items=[{"name": "Jump Burger", "price_aed": 10}],
+        )
+        second_snapshot_id = self._snapshot(
+            config, collected_at=second_time, menu_items=[{"name": "Jump Burger", "price_aed": 40}],
+        )
+
+        report = database.get_data_quality_report()
+        jumps = [issue for issue in report["issues"] if issue["issue_type"] == "suspicious_price_jump"]
+
+        self.assertTrue(any(
+            issue["snapshot_id"] == second_snapshot_id and issue["change_multiple"] == 4.0
+            for issue in jumps
+        ))
+        self.assertIn("suspicious_price_jumps", report["checks_run"])
 
     def test_existing_data_quality_api_exposes_classification_additively(self):
         config = self._configuration(executable=True)

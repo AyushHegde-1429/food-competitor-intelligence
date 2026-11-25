@@ -1,9 +1,11 @@
+import os
 import sqlite3
 from datetime import datetime, timezone
 from typing import Any, Literal
 
 import database as database_module
 from fastapi import FastAPI, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, StrictBool, field_validator
 
 from collectors import get_collector, list_platforms
@@ -46,8 +48,15 @@ from database import (
     compare_saved_basket,
     list_saved_baskets,
     update_basket,
+    record_collection_run,
     delete_basket,
     get_restaurant_parity,
+    get_configured_locations,
+    match_configured_locations,
+    get_configured_restaurants,
+    get_configured_restaurant_platforms,
+    get_current_menu,
+    get_meta_summary,
 )
 
 
@@ -66,6 +75,76 @@ class CollectionResponse(BaseModel):
     data: dict[str, Any]
 
 
+class MetaLocationResponse(BaseModel):
+    country: str
+    city: str
+    location: str
+
+
+class MetaRestaurantResponse(BaseModel):
+    restaurant: str
+    platform: str
+    restaurant_id: str
+    location: str
+    country: str
+    city: str
+
+
+class MetaSummaryResponse(BaseModel):
+    locations: list[MetaLocationResponse]
+    location_count: int
+    platforms: list[str]
+    platform_count: int
+    restaurant_count: int
+    latest_successful_collection_at: str | None
+    freshness_distribution: dict[str, int]
+
+
+class MenuItemResponse(BaseModel):
+    name: str
+    price: float | None
+    price_status: str
+    available: bool | None
+    category: str | None
+    platform_item_id: str | None
+    platform: str
+    restaurant: str
+    location: str
+    checked_at: str | None
+    status: str
+    freshness_status: str | None
+    freshness_label: str | None
+
+
+class MenuPlatformStateResponse(BaseModel):
+    platform: str
+    restaurant: str
+    location: str
+    status: str
+    available: bool
+    snapshot_id: int | None
+    checked_at: str | None
+    age_minutes: int | None
+    freshness_status: str | None
+    freshness_label: str | None
+    should_refresh: bool
+    invalid_item_count: int
+    items_truncated: bool
+    items: list[MenuItemResponse]
+
+
+class MenuResponse(BaseModel):
+    restaurant: str
+    restaurant_id: str
+    location: str
+    country: str
+    city: str
+    q: str | None
+    limit: int
+    limit_scope: Literal["per_platform"]
+    platforms: list[MenuPlatformStateResponse]
+
+
 class ComparisonRow(BaseModel):
     platform: str
     price: float
@@ -75,6 +154,12 @@ class ComparisonRow(BaseModel):
     discount: float | None
     eta: str | None
     collected_at: str
+    snapshot_id: int | None = None
+    location: str | None = None
+    age_minutes: int | None = None
+    freshness_status: str | None = None
+    freshness_label: str | None = None
+    should_refresh: bool = True
 
 
 class ComparisonResponse(BaseModel):
@@ -83,14 +168,23 @@ class ComparisonResponse(BaseModel):
     cheapest_price: float | None
     price_difference: float | None
     number_of_platforms_with_data: int
+    status: str = "unknown"
+    location: str | None = None
+    platform_states: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class MenuPlatformSide(BaseModel):
     platform: str
     location: str | None
-    snapshot_id: int
-    collected_at: str
+    snapshot_id: int | None
+    collected_at: str | None
     item_count: int
+    available: bool = False
+    status: str = "unknown"
+    age_minutes: int | None = None
+    freshness_status: str | None = None
+    freshness_label: str | None = None
+    should_refresh: bool = True
 
 
 class MenuComparisonItem(BaseModel):
@@ -109,6 +203,7 @@ class MenuComparisonResponse(BaseModel):
     platforms: list[MenuPlatformSide]
     items: list[MenuComparisonItem]
     matched_item_count: int
+    items_truncated: bool = False
     number_of_platforms_with_data: int
 
 
@@ -165,6 +260,8 @@ class BasketPlatformResult(BaseModel):
     platform: str
     available: bool
     status: str
+    current_availability: str = "unknown"
+    latest_collection_status: str | None = None
     snapshot_id: int | None
     snapshot_location: str | None
     collected_at: str | None
@@ -242,6 +339,11 @@ class BasketComparisonResponse(BaseModel):
 class MenuParityPlatform(BaseModel):
     platform: str
     available: bool
+    status: str = "unknown"
+    age_minutes: int | None = None
+    freshness_status: str | None = None
+    freshness_label: str | None = None
+    should_refresh: bool = True
     snapshot_id: int | None
     location: str | None
     collected_at: str | None
@@ -282,7 +384,10 @@ class PriceHistoryResponse(BaseModel):
     platform: str
     location: str
     days: int
-    current_price: float
+    current_price: float | None
+    current_availability: str = "unknown"
+    current_freshness_status: str | None = None
+    latest_historical_price: float
     average_price: float
     minimum_price: float
     maximum_price: float
@@ -309,18 +414,21 @@ class DealIntelligenceResponse(BaseModel):
     confidence: str
     freshness_status: str | None
     freshness_label: str | None = None
+    current_availability: str = "unknown"
 
 
 class CompetitivePlatformPrice(BaseModel):
     platform: str
-    snapshot_id: int
-    location: str
-    collected_at: str
+    snapshot_id: int | None
+    location: str | None
+    collected_at: str | None
     age_minutes: int | None
-    freshness_status: str
-    freshness_label: str
+    freshness_status: str | None
+    freshness_label: str | None
     should_refresh: bool
     available: bool
+    current_availability: str = "unknown"
+    latest_collection_status: str | None = None
     item_name: str | None
     item_price: float | None
     difference_from_cheapest: float | None = None
@@ -397,6 +505,8 @@ class AnalyticsResponse(BaseModel):
     average_item_price_by_platform: list[AveragePrice]
     cheapest_platform_by_item: list[CheapestItemPrice]
     price_changes: list[PriceChange]
+    limit: int = 500
+    truncated_sections: list[str] = Field(default_factory=list)
 
 
 class MarketAnalysisResponse(BaseModel):
@@ -520,7 +630,33 @@ class SavedBasketRequest(BaseModel):
     alert_direction: str = "lower"
 
 
+def _cors_settings(value: str | None = None) -> dict[str, Any]:
+    configured = os.environ.get("CORS_ORIGINS", "") if value is None else value
+    origins = [origin.strip() for origin in configured.split(",") if origin.strip()]
+    return {
+        "allow_origins": origins,
+        "allow_credentials": bool(origins),
+        "allow_methods": ["*"],
+        "allow_headers": ["*"],
+    }
+
+
 app = FastAPI(title="FoodLens API", version="1.0.0")
+app.add_middleware(CORSMiddleware, **_cors_settings())
+
+
+def _resolve_configured_location(
+    location: str, *, country: str | None = None, city: str | None = None,
+) -> dict[str, str]:
+    candidates = match_configured_locations(location=location, country=country, city=city)
+    if not candidates:
+        raise HTTPException(status_code=404, detail="Configured location not found")
+    if len(candidates) > 1:
+        raise HTTPException(
+            status_code=400,
+            detail="Location is ambiguous; specify country and/or city.",
+        )
+    return candidates[0]
 
 
 @app.on_event("startup")
@@ -709,8 +845,9 @@ def saved_baskets(
     restaurant: str | None = None,
     country: str | None = None,
     city: str | None = None,
+    limit: int = Query(default=100, ge=1, le=500),
 ) -> list[dict[str, Any]]:
-    return list_saved_baskets(restaurant=restaurant, country=country, city=city)
+    return list_saved_baskets(restaurant=restaurant, country=country, city=city, limit=limit)
 
 
 @app.get("/saved-baskets/{basket_id}")
@@ -768,12 +905,14 @@ def restaurant_parity(
     country: str = Query(..., min_length=1),
     city: str = Query(..., min_length=1),
     location: str = Query(..., min_length=1),
+    limit: int = Query(default=200, ge=1, le=500),
 ) -> dict[str, Any]:
     return get_restaurant_parity(
         restaurant=restaurant,
         country=country,
         city=city,
         location=location,
+        limit=limit,
     )
 
 
@@ -782,6 +921,7 @@ def item_matches(
     restaurant: str | None = None,
     platform: str | None = None,
     status: str | None = None,
+    limit: int = Query(default=100, ge=1, le=500),
 ) -> list[dict[str, Any]]:
     conn = sqlite3.connect(database_module.DB_NAME)
     conn.row_factory = sqlite3.Row
@@ -798,13 +938,14 @@ def item_matches(
             where.append("m.status = ?")
             values.append(status)
         clause = f"WHERE {' AND '.join(where)}" if where else ""
+        values.append(limit)
         rows = conn.execute(
             f"""
             SELECT m.*, c.restaurant, c.canonical_name, c.normalized_name AS canonical_normalized
             FROM item_mappings m
             JOIN canonical_items c ON c.id = m.canonical_item_id
             {clause}
-            ORDER BY m.updated_at DESC NULLS LAST
+            ORDER BY m.updated_at DESC NULLS LAST LIMIT ?
             """,
             values,
         ).fetchall()
@@ -897,33 +1038,157 @@ def configurations() -> list[dict[str, Any]]:
     return list_configurations()
 
 
-@app.get("/compare", response_model=ComparisonResponse)
+@app.get("/meta/locations", response_model=list[MetaLocationResponse])
+def meta_locations() -> list[MetaLocationResponse]:
+    return [MetaLocationResponse(**row) for row in get_configured_locations()]
+
+
+@app.get("/meta/restaurants", response_model=list[MetaRestaurantResponse])
+def meta_restaurants(
+    location: str = Query(..., min_length=1),
+    country: str | None = Query(default=None, min_length=1),
+    city: str | None = Query(default=None, min_length=1),
+) -> list[MetaRestaurantResponse]:
+    resolved = _resolve_configured_location(location, country=country, city=city)
+    rows = get_configured_restaurants(
+        location=resolved["location"], country=resolved["country"], city=resolved["city"],
+    )
+    return [MetaRestaurantResponse(**row) for row in rows]
+
+
+@app.get("/meta/summary", response_model=MetaSummaryResponse)
+def meta_summary() -> MetaSummaryResponse:
+    return MetaSummaryResponse(**get_meta_summary())
+
+
+@app.get(
+    "/menu",
+    response_model=MenuResponse,
+    description=(
+        "Returns the newest exact-location snapshot per configured platform. Limit applies "
+        "per platform (default 50, maximum 100). Closed, failed, empty, and invalid newest "
+        "snapshots return no items and never fall back to older menus."
+    ),
+)
+def menu(
+    restaurant: str = Query(..., min_length=1),
+    location: str = Query(..., min_length=1),
+    platform: str | None = Query(default=None, min_length=1),
+    q: str | None = None,
+    limit: int = Query(default=50, ge=1, le=100),
+    country: str | None = Query(default=None, min_length=1),
+    city: str | None = Query(default=None, min_length=1),
+) -> MenuResponse:
+    resolved = _resolve_configured_location(location, country=country, city=city)
+    restaurants = get_configured_restaurants(
+        location=resolved["location"], country=resolved["country"], city=resolved["city"],
+    )
+    matches = [
+        row for row in restaurants
+        if row["restaurant_id"].casefold() == restaurant.casefold()
+    ]
+    restaurant_ids = {row["restaurant_id"] for row in matches}
+    if not restaurant_ids:
+        raise HTTPException(status_code=404, detail="Restaurant not found at the requested location")
+    if len(restaurant_ids) > 1:
+        raise HTTPException(status_code=400, detail="Restaurant identifier is ambiguous at the requested location")
+    restaurant_id = next(iter(restaurant_ids))
+    configured_platforms = get_configured_restaurant_platforms(
+        restaurant=restaurant_id, country=resolved["country"], city=resolved["city"],
+        location=resolved["location"],
+    )
+    if platform is not None:
+        selected_platform = next(
+            (name for name in configured_platforms if name.casefold() == platform.casefold()),
+            None,
+        )
+        if selected_platform is None:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Platform '{platform}' is not configured for this restaurant and location",
+            )
+        configured_platforms = [selected_platform]
+
+    platform_results = get_current_menu(
+        restaurant=restaurant_id,
+        country=resolved["country"], city=resolved["city"],
+        location=resolved["location"], platforms=configured_platforms,
+        query=q.strip() if q and q.strip() else None, limit=limit,
+    )
+    response_platforms = []
+    for result in platform_results:
+        item_rows = [
+            MenuItemResponse(
+                **item,
+                platform=result["platform"],
+                restaurant=restaurant_id,
+                location=resolved["location"],
+                checked_at=result["checked_at"],
+                status=result["status"],
+                freshness_status=result["freshness_status"],
+                freshness_label=result["freshness_label"],
+            )
+            for item in result["items"]
+        ]
+        response_platforms.append(MenuPlatformStateResponse(
+            **{
+                key: value for key, value in result.items()
+                if key not in {"items", "restaurant", "location"}
+            },
+            restaurant=restaurant_id,
+            location=resolved["location"],
+            items=item_rows,
+        ))
+    return MenuResponse(
+        restaurant=restaurant_id, restaurant_id=restaurant_id,
+        location=resolved["location"], country=resolved["country"], city=resolved["city"],
+        q=q, limit=limit, limit_scope="per_platform", platforms=response_platforms,
+    )
+
+
+@app.get(
+    "/compare",
+    response_model=ComparisonResponse,
+    description=(
+        "Compares the current item price only when country, city, and exact configured "
+        "location are supplied. Without all three, results are empty with status "
+        "market_and_location_required; results include source freshness."
+    ),
+)
 def compare(
     restaurant: str,
     item: str,
     city: str | None = None,
     country: str | None = None,
+    location: str | None = None,
 ) -> ComparisonResponse:
     return ComparisonResponse(**compare_latest(
         restaurant=restaurant,
         item=item,
         city=city,
         country=country,
+        location=location,
     ))
 
 
-@app.get("/compare-menu", response_model=MenuComparisonResponse)
+@app.get(
+    "/compare-menu",
+    response_model=MenuComparisonResponse,
+    description="Current menu results are location-scoped; items are capped by item_limit (default 200, maximum 500).",
+)
 def compare_menu(
     restaurant: str = Query(..., min_length=1),
     country: str = Query(..., min_length=1),
     city: str = Query(..., min_length=1),
     location: str = Query(..., min_length=1),
+    item_limit: int = Query(default=200, ge=1, le=500),
 ) -> MenuComparisonResponse:
     return MenuComparisonResponse(**compare_menus(
         restaurant=restaurant,
         country=country,
         city=city,
         location=location,
+        limit=item_limit,
     ))
 
 
@@ -954,7 +1219,8 @@ def menu_parity(
         )
     except sqlite3.Error as exc:
         raise HTTPException(status_code=500, detail="Menu parity lookup failed") from exc
-    if result.pop("valid_platform_count") == 0:
+    result.pop("valid_platform_count")
+    if all(platform["status"] == "no_data" for platform in result["platforms"]):
         raise HTTPException(
             status_code=404,
             detail="No valid full-menu snapshot exists for the requested restaurant and location",
@@ -969,8 +1235,9 @@ def menu_parity(
         "Returns exact normalized item observations from full-menu snapshots only, "
         "filtered by restaurant, platform, market, and normalized location. Statistics "
         "use valid positive prices from the requested rolling day window; price_change "
-        "is current price minus the window average. History is limited to the newest "
-        "requested number of observations."
+        "is the latest historical observation minus the window average. current_price "
+        "is populated only when the newest collection confirms that item is currently "
+        "available. History is limited to the newest requested observations."
     ),
 )
 def menu_price_history(
@@ -1072,7 +1339,10 @@ def competitive_price(
         )
     except sqlite3.Error as exc:
         raise HTTPException(status_code=500, detail="Competitive price lookup failed") from exc
-    if not any(platform["available"] for platform in result["platforms"]):
+    if (
+        not any(platform["available"] for platform in result["platforms"])
+        and all(platform["current_availability"] == "no_data" for platform in result["platforms"])
+    ):
         raise HTTPException(
             status_code=404,
             detail="No matching priced menu item exists at the requested location",
@@ -1108,7 +1378,10 @@ def menu_intelligence(
         )
     except sqlite3.Error as exc:
         raise HTTPException(status_code=500, detail="Menu intelligence lookup failed") from exc
-    if not any(platform["available"] for platform in result["platforms"]):
+    if (
+        not any(platform["available"] for platform in result["platforms"])
+        and all(platform["status"] == "no_data" for platform in result["platforms"])
+    ):
         raise HTTPException(
             status_code=404,
             detail="No valid full-menu snapshot exists for the requested restaurant and location",
@@ -1134,7 +1407,9 @@ def menu_intelligence(
         "subtotal-only, incomplete, or stale comparisons are low. Cartly Score weights "
         "are price 40, completeness 20, freshness 15, rating 10, ETA 10, and fee "
         "transparency 5. Only observed component scores earn weight; missing signals "
-        "remain null and incomplete baskets are ineligible for best-overall selection."
+        "remain null and incomplete baskets are ineligible for best-overall selection. "
+        "current_availability and freshness reflect the newest snapshot or collection attempt, "
+        "including empty, closed, and failed states."
     ),
 )
 def compare_cart(request: BasketComparisonRequest) -> BasketComparisonResponse:
@@ -1151,32 +1426,41 @@ def compare_cart(request: BasketComparisonRequest) -> BasketComparisonResponse:
             status_code=500,
             detail="Basket comparison failed",
         ) from exc
-    if result.pop("available_platform_count") == 0:
-        raise HTTPException(
-            status_code=404,
-            detail="No valid full-menu snapshot exists for the requested restaurant and location",
-        )
+    result.pop("available_platform_count")
     return BasketComparisonResponse(**result)
 
 
-@app.get("/history", response_model=list[HistoryRow])
+@app.get(
+    "/history",
+    response_model=list[HistoryRow],
+    description="Historical prices require country, city, and location; results are isolated to that exact configured context.",
+)
 def history(
     restaurant: str,
     item: str,
+    country: str = Query(..., min_length=1),
+    city: str = Query(..., min_length=1),
+    location: str = Query(..., min_length=1),
     platform: str | None = None,
     days: int = Query(default=30, ge=1, le=3650),
+    limit: int = Query(default=200, ge=1, le=1000),
 ) -> list[HistoryRow]:
-    return get_price_history(
+    rows = get_price_history(
         restaurant=restaurant,
         item=item,
+        country=country,
+        city=city,
+        location=location,
         platform=platform,
         days=days,
+        limit=limit,
     )
+    return [HistoryRow(**row) for row in rows]
 
 
 @app.get("/analytics", response_model=AnalyticsResponse)
-def analytics() -> AnalyticsResponse:
-    return AnalyticsResponse(**get_analytics())
+def analytics(limit: int = Query(default=500, ge=1, le=1000)) -> AnalyticsResponse:
+    return AnalyticsResponse(**get_analytics(limit=limit))
 
 
 @app.get("/snapshots")
@@ -1195,8 +1479,11 @@ def snapshots(
 
 
 @app.get("/snapshots/{snapshot_id}")
-def snapshot(snapshot_id: int) -> dict[str, Any]:
-    result = get_snapshot(snapshot_id)
+def snapshot(
+    snapshot_id: int,
+    item_limit: int = Query(default=1000, ge=1, le=5000),
+) -> dict[str, Any]:
+    result = get_snapshot(snapshot_id, item_limit=item_limit)
     if result is None:
         raise HTTPException(status_code=404, detail="Snapshot not found")
     return result
@@ -1209,11 +1496,36 @@ def collect(request: CollectionRequest) -> CollectionResponse:
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    started_at = datetime.now(timezone.utc).isoformat()
     try:
         result = collector.collect(**request.model_dump())
+        data = result.to_dict()
+        database_module.validate_collection_data(data)
     except Exception as exc:
+        completed_at = datetime.now(timezone.utc).isoformat()
+        record_collection_run(
+            platform=request.platform, country=request.country, city=request.city,
+            restaurant=request.restaurant, location=request.location,
+            started_at=started_at, completed_at=completed_at,
+            duration_seconds=(datetime.fromisoformat(completed_at) - datetime.fromisoformat(started_at)).total_seconds(),
+            status="failed", snapshot_id=None, items_collected=0, error_message=str(exc),
+        )
         raise HTTPException(status_code=502, detail=f"Collection failed: {exc}") from exc
 
-    data = result.to_dict()
+    data.update(
+        platform=request.platform,
+        country=request.country,
+        city=request.city,
+        restaurant=request.restaurant,
+    )
     snapshot_id = save_data(data, location=request.location)
+    completed_at = datetime.now(timezone.utc).isoformat()
+    record_collection_run(
+        platform=request.platform, country=request.country, city=request.city,
+        restaurant=request.restaurant, location=request.location,
+        started_at=started_at, completed_at=completed_at,
+        duration_seconds=(datetime.fromisoformat(completed_at) - datetime.fromisoformat(started_at)).total_seconds(),
+        status="success", snapshot_id=snapshot_id,
+        items_collected=len(data.get("menu_items", [])), error_message=None,
+    )
     return CollectionResponse(snapshot_id=snapshot_id, data=data)

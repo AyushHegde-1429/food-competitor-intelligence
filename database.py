@@ -10,7 +10,7 @@ from statistics import median
 from typing import Any
 
 
-DB_NAME = os.environ.get("CARTLY_DB_PATH", "food_competitor.db")
+DB_NAME = os.environ.get("CARTLY_DB_PATH") or "food_competitor.db"
 
 
 def _valid_price_sql(price_expression: str) -> str:
@@ -1393,7 +1393,12 @@ def get_saved_basket(*, basket_id: int) -> dict[str, Any] | None:
     return result
 
 
-def list_saved_baskets(*, restaurant: str | None = None, country: str | None = None, city: str | None = None) -> list[dict[str, Any]]:
+def list_saved_baskets(
+    *, restaurant: str | None = None, country: str | None = None,
+    city: str | None = None, limit: int = 100,
+) -> list[dict[str, Any]]:
+    if limit <= 0:
+        raise ValueError("limit must be positive")
     conn = sqlite3.connect(DB_NAME)
     conn.row_factory = sqlite3.Row
     where = []
@@ -1408,8 +1413,9 @@ def list_saved_baskets(*, restaurant: str | None = None, country: str | None = N
         where.append("city = ?")
         values.append(city)
     clause = f" WHERE {' AND '.join(where)}" if where else ""
+    values.append(limit)
     rows = conn.execute(
-        f"SELECT * FROM saved_baskets{clause} ORDER BY updated_at DESC",
+        f"SELECT * FROM saved_baskets{clause} ORDER BY updated_at DESC LIMIT ?",
         values,
     ).fetchall()
     results = []
@@ -1622,6 +1628,36 @@ def delete_basket(*, basket_id: int) -> dict[str, Any]:
     return {"deleted": True, "basket_id": basket_id}
 
 
+def validate_collection_data(data: dict[str, Any]) -> None:
+    from collectors.pricing import is_valid_positive_price
+
+    requested_items = data.get("items", [])
+    if not isinstance(requested_items, list):
+        raise ValueError("Collection items must be a list")
+    for item in requested_items:
+        if not isinstance(item, dict):
+            raise ValueError("Collection contains a malformed requested item")
+        if not isinstance(item.get("name"), str) or not item["name"].strip():
+            raise ValueError("Collection contains a requested item without a name")
+        price = item.get("price_aed")
+        if price is not None and not is_valid_positive_price(price):
+            name = str(item.get("name") or "(unnamed item)")
+            raise ValueError(f"Collection contains an invalid requested-item price for {name}")
+
+    menu_items = data.get("menu_items", [])
+    if not isinstance(menu_items, list):
+        raise ValueError("Collection menu_items must be a list")
+    for item in menu_items:
+        if not isinstance(item, dict):
+            raise ValueError("Collection menu contains a malformed item")
+        if not isinstance(item.get("name"), str) or not item["name"].strip():
+            raise ValueError("Collection menu contains an item without a name")
+        price = item.get("price_aed")
+        if price is not None and not is_valid_positive_price(price):
+            name = str(item.get("name") or "(unnamed item)")
+            raise ValueError(f"Collection menu contains an invalid price for {name}")
+
+
 def execute_collection_run(
     *,
     configuration: Any,
@@ -1641,7 +1677,15 @@ def execute_collection_run(
             url=configuration.url,
             items=list(configuration.items),
         )
-        snapshot_id = save_data(result.to_dict(), location=configuration.location)
+        data = result.to_dict()
+        data.update(
+            platform=configuration.platform,
+            country=configuration.country,
+            city=configuration.city,
+            restaurant=configuration.restaurant,
+        )
+        validate_collection_data(data)
+        snapshot_id = save_data(data, location=configuration.location)
         completed = datetime.now(timezone.utc).isoformat()
         duration = (datetime.now(timezone.utc) - datetime.fromisoformat(started.replace("Z", "+00:00"))).total_seconds()
         run = record_collection_run(
@@ -2489,7 +2533,9 @@ def list_snapshots(
     return [dict(row) for row in rows]
 
 
-def get_snapshot(snapshot_id: int) -> dict[str, Any] | None:
+def get_snapshot(snapshot_id: int, *, item_limit: int = 1000) -> dict[str, Any] | None:
+    if item_limit <= 0:
+        raise ValueError("item_limit must be positive")
     conn = sqlite3.connect(DB_NAME)
     conn.row_factory = sqlite3.Row
     snapshot = conn.execute(
@@ -2501,6 +2547,10 @@ def get_snapshot(snapshot_id: int) -> dict[str, Any] | None:
         return None
 
     result = dict(snapshot)
+    total_item_count = conn.execute(
+        "SELECT COUNT(*) FROM item_prices WHERE snapshot_id = ?",
+        (snapshot_id,),
+    ).fetchone()[0]
     result["items"] = [
         dict(row)
         for row in conn.execute(
@@ -2509,10 +2559,12 @@ def get_snapshot(snapshot_id: int) -> dict[str, Any] | None:
             FROM item_prices
             WHERE snapshot_id = ?
             ORDER BY id
+            LIMIT ?
             """,
-            (snapshot_id,),
+            (snapshot_id, item_limit),
         ).fetchall()
     ]
+    result["items_truncated"] = total_item_count > item_limit
     conn.close()
     return result
 
@@ -2523,52 +2575,77 @@ def compare_latest(
     item: str,
     city: str | None = None,
     country: str | None = None,
+    location: str | None = None,
 ) -> dict[str, Any]:
+    if not country or not city or not location:
+        return {
+            "results": [],
+            "cheapest_platform": None,
+            "cheapest_price": None,
+            "price_difference": None,
+            "number_of_platforms_with_data": 0,
+            "status": "market_and_location_required",
+            "location": location,
+        }
+
+    from collectors.catalog import PLATFORM_CATALOG
+
     conn = sqlite3.connect(DB_NAME)
     conn.row_factory = sqlite3.Row
-
-    filters = [
-        "CASE WHEN LOWER(s.restaurant) = 'saravana bhavan' "
-        "THEN 'saravanaa bhavan' ELSE LOWER(s.restaurant) END = LOWER(?)",
-        "LOWER(p.item_name) = LOWER(?)",
-        _valid_price_sql("p.price_aed"),
-    ]
-    values: list[Any] = [restaurant, item]
-    if city:
-        filters.append("LOWER(s.city) = LOWER(?)")
-        values.append(city)
-    if country:
-        filters.append("LOWER(s.country) = LOWER(?)")
-        values.append(country)
-
-    query = f"""
-        WITH ranked_prices AS (
-            SELECT
-                s.platform,
-                p.price_aed AS price,
-                s.rating,
-                s.delivery_fee_aed AS delivery_fee,
-                s.service_fee_aed AS service_fee,
-                s.discount_aed AS discount,
-                s.eta_minutes AS eta,
-                s.collected_at,
-                ROW_NUMBER() OVER (
-                    PARTITION BY s.platform
-                    ORDER BY s.collected_at DESC, p.id DESC
-                ) AS row_number
-            FROM restaurant_snapshots s
-            JOIN item_prices p ON p.snapshot_id = s.id
-            WHERE {' AND '.join(filters)}
+    try:
+        states = _latest_location_menu_states(
+            conn, restaurant=restaurant, country=country, city=city, location=location,
         )
-        SELECT platform, price, rating, delivery_fee, service_fee,
-               discount, eta, collected_at
-        FROM ranked_prices
-        WHERE row_number = 1
-        ORDER BY price, platform
-    """
-    rows = [dict(row) for row in conn.execute(query, values).fetchall()]
-    conn.close()
+        rows = []
+        platform_states = []
+        target = _normalize_name(item)
+        for platform in (entry.name for entry in PLATFORM_CATALOG if entry.implemented):
+            state = states[platform]
+            snapshot = state["snapshot"]
+            menu = state["menu"] if state["status"] == "available" else {}
+            match = menu.get(target)
+            collected_at = state["collected_at"]
+            freshness = get_snapshot_freshness(collected_at) if collected_at else {
+                "age_minutes": None, "freshness_status": None,
+                "freshness_label": None, "should_refresh": True,
+            }
+            current_availability = (
+                "available" if match is not None
+                else "item_unavailable_or_unlisted" if state["status"] == "available"
+                else state["status"]
+            )
+            if current_availability not in {"available", "item_unavailable_or_unlisted"}:
+                freshness["should_refresh"] = True
+            platform_states.append({
+                "platform": platform,
+                "available": match is not None,
+                "current_availability": current_availability,
+                "latest_collection_status": state["latest_collection_status"],
+                "snapshot_id": snapshot["id"] if snapshot is not None else None,
+                "location": snapshot["location"] if snapshot is not None else None,
+                "collected_at": collected_at,
+                **freshness,
+            })
+            if match is not None:
+                name, price = match
+                rows.append({
+                    "platform": platform,
+                    "snapshot_id": snapshot["id"],
+                    "location": snapshot["location"],
+                    **freshness,
+                    "item": name,
+                    "price": float(price),
+                    "rating": snapshot["rating"],
+                    "delivery_fee": snapshot["delivery_fee_aed"],
+                    "service_fee": snapshot["service_fee_aed"],
+                    "discount": snapshot["discount_aed"],
+                    "eta": snapshot["eta_minutes"],
+                    "collected_at": snapshot["collected_at"],
+                })
+    finally:
+        conn.close()
 
+    rows.sort(key=lambda row: (row["price"], row["platform"]))
     prices = [row["price"] for row in rows]
     cheapest_price = min(prices) if prices else None
     return {
@@ -2577,6 +2654,9 @@ def compare_latest(
         "cheapest_price": cheapest_price,
         "price_difference": (max(prices) - cheapest_price) if prices else None,
         "number_of_platforms_with_data": len(rows),
+        "status": "ok" if rows else "current_item_unavailable",
+        "location": location,
+        "platform_states": platform_states,
     }
 
 
@@ -2607,10 +2687,325 @@ def _location_matches(stored: str | None, requested: str) -> bool:
     requested_canonical = _canonical_location(requested)
     if not stored or not requested_canonical:
         return False
-    stored_normalized = _normalize_name(stored)
-    if _canonical_location(stored) == requested_canonical:
-        return True
-    return re.search(rf"\b{re.escape(requested_canonical)}\b", stored_normalized) is not None
+    stored_locations = re.split(r"[,;|]", stored)
+    return any(
+        _canonical_location(location) == requested_canonical
+        for location in stored_locations
+    )
+
+
+def _configuration_matches_record(configuration: Any, record: sqlite3.Row | dict[str, Any]) -> bool:
+    record = dict(record)
+    return bool(
+        configuration.location
+        and str(record.get("platform") or "").casefold() == configuration.platform.casefold()
+        and str(record.get("country") or "").casefold() == configuration.country.casefold()
+        and str(record.get("city") or "").casefold() == configuration.city.casefold()
+        and _canonical_restaurant(str(record.get("restaurant") or "")).casefold()
+        == _canonical_restaurant(configuration.restaurant).casefold()
+        and _location_matches(record.get("location"), configuration.location)
+    )
+
+
+def _database_identity_records(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    return conn.execute(
+        """
+        SELECT platform, country, city, restaurant, location
+        FROM restaurant_snapshots
+        UNION
+        SELECT platform, country, city, restaurant, location
+        FROM collection_runs
+        """
+    ).fetchall()
+
+
+def get_configured_locations() -> list[dict[str, str]]:
+    from configurations import CONFIGURATION_CATALOG
+
+    conn = sqlite3.connect(DB_NAME)
+    conn.row_factory = sqlite3.Row
+    try:
+        locations: dict[tuple[str, str, str], dict[str, str]] = {}
+        for record in _database_identity_records(conn):
+            if any(not str(record[key] or "").strip() for key in (
+                "platform", "country", "city", "restaurant", "location",
+            )):
+                continue
+            for configuration in CONFIGURATION_CATALOG:
+                if not _configuration_matches_record(configuration, record):
+                    continue
+                key = (
+                    configuration.country.casefold(),
+                    configuration.city.casefold(),
+                    _canonical_location(configuration.location or ""),
+                )
+                locations.setdefault(key, {
+                    "country": configuration.country,
+                    "city": configuration.city,
+                    "location": configuration.location or "",
+                })
+        return sorted(
+            locations.values(),
+            key=lambda location: (location["country"].casefold(), location["city"].casefold(), location["location"].casefold()),
+        )
+    finally:
+        conn.close()
+
+
+def match_configured_locations(
+    *, location: str, country: str | None = None, city: str | None = None,
+) -> list[dict[str, str]]:
+    requested = _canonical_location(location)
+    return [
+        candidate for candidate in get_configured_locations()
+        if _canonical_location(candidate["location"]) == requested
+        and (country is None or candidate["country"].casefold() == country.casefold())
+        and (city is None or candidate["city"].casefold() == city.casefold())
+    ]
+
+
+def get_configured_restaurants(
+    *, location: str, country: str, city: str,
+) -> list[dict[str, str]]:
+    from configurations import CONFIGURATION_CATALOG
+    from collectors.catalog import PLATFORM_CATALOG
+
+    implemented = {platform.name.casefold() for platform in PLATFORM_CATALOG if platform.implemented}
+    conn = sqlite3.connect(DB_NAME)
+    conn.row_factory = sqlite3.Row
+    try:
+        restaurants: dict[tuple[str, str, str, str, str], dict[str, str]] = {}
+        for record in _database_identity_records(conn):
+            if any(not str(record[key] or "").strip() for key in (
+                "platform", "country", "city", "restaurant", "location",
+            )):
+                continue
+            for configuration in CONFIGURATION_CATALOG:
+                if not _configuration_matches_record(configuration, record):
+                    continue
+                if configuration.platform.casefold() not in implemented:
+                    continue
+                if configuration.country.casefold() != country.casefold():
+                    continue
+                if configuration.city.casefold() != city.casefold():
+                    continue
+                if not _location_matches(configuration.location, location):
+                    continue
+                identity = (
+                    configuration.country.casefold(),
+                    configuration.city.casefold(),
+                    _canonical_location(configuration.location or ""),
+                    _canonical_restaurant(configuration.restaurant).casefold(),
+                    configuration.platform.casefold(),
+                )
+                restaurants.setdefault(identity, {
+                    "restaurant": configuration.restaurant,
+                    "restaurant_id": configuration.restaurant,
+                    "platform": configuration.platform,
+                    "location": configuration.location or "",
+                    "country": configuration.country,
+                    "city": configuration.city,
+                })
+        return sorted(
+            restaurants.values(),
+            key=lambda restaurant: (restaurant["restaurant"].casefold(), restaurant["platform"].casefold()),
+        )
+    finally:
+        conn.close()
+
+
+def get_configured_restaurant_platforms(
+    *, restaurant: str, country: str, city: str, location: str,
+) -> list[str]:
+    from collectors.catalog import PLATFORM_CATALOG
+    from configurations import CONFIGURATION_CATALOG
+
+    implemented = {platform.name.casefold(): platform.name for platform in PLATFORM_CATALOG if platform.implemented}
+    platforms = {
+        implemented[configuration.platform.casefold()]
+        for configuration in CONFIGURATION_CATALOG
+        if configuration.location
+        and _canonical_restaurant(configuration.restaurant).casefold() == _canonical_restaurant(restaurant).casefold()
+        and configuration.country.casefold() == country.casefold()
+        and configuration.city.casefold() == city.casefold()
+        and _location_matches(configuration.location, location)
+        and configuration.platform.casefold() in implemented
+    }
+    return sorted(platforms, key=str.casefold)
+
+
+def get_current_menu(
+    *, restaurant: str, country: str, city: str, location: str,
+    platforms: list[str], query: str | None = None, limit: int = 50,
+) -> list[dict[str, Any]]:
+    if not 1 <= limit <= 100:
+        raise ValueError("limit must be between 1 and 100")
+    conn = sqlite3.connect(DB_NAME)
+    conn.row_factory = sqlite3.Row
+    try:
+        conn.create_function(
+            "cartly_casefold_contains",
+            2,
+            lambda value, needle: int(
+                str(needle or "").casefold() in str(value or "").casefold()
+            ),
+        )
+        states = _latest_location_menu_states(
+            conn, restaurant=restaurant, country=country, city=city, location=location,
+        )
+        results = []
+        for platform in platforms:
+            state = states.get(platform, {
+                "snapshot": None, "menu": {}, "status": "no_data",
+                "collected_at": None, "latest_collection_status": None,
+            })
+            snapshot = state["snapshot"]
+            items: list[dict[str, Any]] = []
+            invalid_item_count = 0
+            items_truncated = False
+            valid_rows: list[dict[str, Any]] = []
+            status = state["status"]
+            blocked_statuses = {
+                "closed", "empty", "collection_failed", "collection_partial",
+            }
+            if snapshot is not None and status not in blocked_statuses:
+                rows = conn.execute(
+                    """
+                    SELECT item_name, price_aed, category, available, platform_item_id
+                    FROM menu_items
+                    WHERE snapshot_id = ?
+                                            AND cartly_casefold_contains(item_name, ?) = 1
+                    ORDER BY lower(item_name), id
+                    LIMIT ?
+                    """,
+                                        (snapshot["id"], query or "", limit + 1),
+                ).fetchall()
+                items_truncated = len(rows) > limit
+                for row in rows:
+                    name = str(row["item_name"] or "").strip()
+                    if not name:
+                        invalid_item_count += 1
+                        continue
+                    raw_price = row["price_aed"]
+                    numeric_price = _safe_float(raw_price)
+                    if raw_price is not None and (numeric_price is None or numeric_price <= 0):
+                        invalid_item_count += 1
+                        continue
+                    availability = row["available"]
+                    if availability not in (None, 0, 1):
+                        availability = None
+                    valid_rows.append({
+                        "name": name,
+                        "price": numeric_price,
+                        "price_status": "unknown" if raw_price is None else "valid",
+                        "available": None if availability is None else bool(availability),
+                        "category": row["category"],
+                        "platform_item_id": row["platform_item_id"],
+                    })
+                items = valid_rows[:limit]
+                if items and status == "no_usable_items":
+                    status = "available"
+                elif not items and status == "no_usable_items" and invalid_item_count:
+                    status = "invalid"
+            checked_at = state["collected_at"]
+            freshness = get_snapshot_freshness(checked_at) if checked_at else {
+                "age_minutes": None, "freshness_status": None,
+                "freshness_label": None, "should_refresh": True,
+            }
+            if status != "available":
+                freshness["should_refresh"] = True
+            results.append({
+                "platform": platform,
+                "restaurant": restaurant,
+                "location": location,
+                "status": status,
+                "available": status == "available",
+                "snapshot_id": snapshot["id"] if snapshot is not None else None,
+                "checked_at": checked_at,
+                **freshness,
+                "items": items,
+                "items_truncated": items_truncated or len(valid_rows) > limit,
+                "invalid_item_count": invalid_item_count,
+            })
+        return results
+    finally:
+        conn.close()
+
+
+def get_meta_summary() -> dict[str, Any]:
+    locations = get_configured_locations()
+    restaurant_platforms = get_configured_restaurants_for_summary()
+    restaurants = {
+        (
+            row["country"].casefold(), row["city"].casefold(),
+            _canonical_location(row["location"]),
+            _canonical_restaurant(row["restaurant_id"]).casefold(),
+        )
+        for row in restaurant_platforms
+    }
+    platforms = sorted({row["platform"] for row in restaurant_platforms}, key=str.casefold)
+
+    freshness_distribution = {category: 0 for category in ("fresh", "recent", "aging", "stale", "unknown")}
+    conn = sqlite3.connect(DB_NAME)
+    conn.row_factory = sqlite3.Row
+    conn.create_function("cartly_location_matches", 2, _location_matches)
+    try:
+        for row in restaurant_platforms:
+            states = _latest_location_menu_states(
+                conn, restaurant=row["restaurant_id"], country=row["country"],
+                city=row["city"], location=row["location"],
+            )
+            state = next(
+                (value for name, value in states.items() if name.casefold() == row["platform"].casefold()),
+                None,
+            )
+            snapshot = state["snapshot"] if state else None
+            if snapshot is None:
+                freshness_distribution["unknown"] += 1
+                continue
+            freshness = get_snapshot_freshness(snapshot["collected_at"])
+            freshness_distribution[freshness["freshness_status"] or "unknown"] += 1
+
+        successful_run = conn.execute(
+            """
+                        SELECT r.completed_at, r.started_at
+                        FROM collection_runs r
+                        JOIN restaurant_snapshots s ON s.id = r.snapshot_id
+                        WHERE LOWER(r.status) = 'success'
+                            AND LOWER(r.platform) = LOWER(s.platform)
+                            AND LOWER(r.country) = LOWER(s.country)
+                            AND LOWER(r.city) = LOWER(s.city)
+                            AND CASE WHEN LOWER(r.restaurant) = 'saravana bhavan' THEN 'saravanaa bhavan' ELSE LOWER(r.restaurant) END
+                                    = CASE WHEN LOWER(s.restaurant) = 'saravana bhavan' THEN 'saravanaa bhavan' ELSE LOWER(s.restaurant) END
+                            AND cartly_location_matches(s.location, r.location) = 1
+                        ORDER BY COALESCE(r.completed_at, r.started_at) DESC, r.id DESC
+            LIMIT 1
+            """
+        ).fetchone()
+    finally:
+        conn.close()
+
+    return {
+        "locations": locations,
+        "location_count": len(locations),
+        "platforms": platforms,
+        "platform_count": len(platforms),
+        "restaurant_count": len(restaurants),
+        "latest_successful_collection_at": (
+            successful_run[0] or successful_run[1] if successful_run else None
+        ),
+        "freshness_distribution": freshness_distribution,
+    }
+
+
+def get_configured_restaurants_for_summary() -> list[dict[str, str]]:
+    return [
+        restaurant
+        for location in get_configured_locations()
+        for restaurant in get_configured_restaurants(
+            location=location["location"], country=location["country"], city=location["city"],
+        )
+    ]
 
 
 def _is_modifier_or_addon(name: str, category: str | None) -> bool:
@@ -2627,7 +3022,7 @@ def _comparable_menu_items(
 ) -> dict[str, tuple[str, float]]:
     rows = conn.execute(
         """
-        SELECT item_name, price_aed, category
+        SELECT item_name, price_aed, category, available
         FROM menu_items
         WHERE snapshot_id = ?
         ORDER BY id
@@ -2637,7 +3032,7 @@ def _comparable_menu_items(
     if not rows:
         rows = conn.execute(
             """
-            SELECT item_name, price_aed, NULL AS category
+            SELECT item_name, price_aed, NULL AS category, NULL AS available
             FROM item_prices
             WHERE snapshot_id = ?
             ORDER BY id
@@ -2651,6 +3046,8 @@ def _comparable_menu_items(
         price = row["price_aed"]
         numeric_price = _safe_float(price)
         if not name or numeric_price is None or numeric_price <= 0:
+            continue
+        if row["available"] == 0:
             continue
         if _is_modifier_or_addon(name, row["category"]):
             continue
@@ -2666,50 +3063,55 @@ def compare_menus(
     country: str,
     city: str,
     location: str,
+    limit: int = 200,
 ) -> dict[str, Any]:
+    if limit <= 0:
+        raise ValueError("limit must be positive")
+    from collectors.catalog import PLATFORM_CATALOG
+
     conn = sqlite3.connect(DB_NAME)
     conn.row_factory = sqlite3.Row
-
-    query = """
-        SELECT s.id, s.platform, s.country, s.city, s.restaurant,
-               s.location, s.collected_at
-        FROM restaurant_snapshots s
-        WHERE
-            CASE WHEN LOWER(s.restaurant) = 'saravana bhavan'
-                 THEN 'saravanaa bhavan' ELSE LOWER(s.restaurant) END
-                = LOWER(?)
-            AND LOWER(s.country) = LOWER(?)
-            AND LOWER(s.city) = LOWER(?)
-        ORDER BY s.platform, s.collected_at DESC, s.id DESC
-    """
-    candidates = conn.execute(
-        query,
-        (_canonical_restaurant(restaurant), country, city),
-    ).fetchall()
-
     platform_rows: list[dict[str, Any]] = []
     menus: dict[str, dict[str, tuple[str, float]]] = {}
-    selected_platforms: set[str] = set()
-    for candidate in candidates:
-        platform = candidate["platform"]
-        if platform in selected_platforms:
-            continue
-        if not _location_matches(candidate["location"], location):
-            continue
-        selected_platforms.add(platform)
-        menu = _comparable_menu_items(conn, candidate["id"])
+    states = _latest_location_menu_states(
+        conn, restaurant=restaurant, country=country, city=city, location=location,
+    )
+    for platform in (platform.name for platform in PLATFORM_CATALOG if platform.implemented):
+        state = states[platform]
+        snapshot = state["snapshot"]
+        menu = (
+            {
+                key: (name, float(price))
+                for key, (name, price) in state["menu"].items()
+            }
+            if snapshot is not None and state["status"] == "available"
+            else {}
+        )
+        freshness = (
+            get_snapshot_freshness(state["collected_at"])
+            if state["collected_at"] else {"freshness_status": None, "should_refresh": True}
+        )
+        if not menu:
+            freshness["should_refresh"] = True
         platform_rows.append({
             "platform": platform,
-            "location": candidate["location"],
-            "snapshot_id": candidate["id"],
-            "collected_at": candidate["collected_at"],
+            "location": snapshot["location"] if snapshot is not None else None,
+            "snapshot_id": snapshot["id"] if snapshot is not None else None,
+            "collected_at": state["collected_at"],
             "item_count": len(menu),
+            "available": bool(menu),
+            "status": state["status"],
+            "age_minutes": freshness.get("age_minutes"),
+            "freshness_status": freshness["freshness_status"],
+            "freshness_label": freshness.get("freshness_label"),
+            "should_refresh": freshness["should_refresh"],
         })
-        menus[platform] = menu
+        if menu:
+            menus[platform] = menu
     conn.close()
 
     matched_items: list[dict[str, Any]] = []
-    if len(platform_rows) >= 2:
+    if len(menus) >= 2:
         shared_keys = set.intersection(*(set(menu) for menu in menus.values()))
         for key in sorted(shared_keys):
             display_name = next(iter(menus.values()))[key][0]
@@ -2731,15 +3133,17 @@ def compare_menus(
                 "price_difference": max(prices.values()) - cheapest_price,
             })
 
+    total_matched_item_count = len(matched_items)
     return {
         "restaurant": _canonical_restaurant(restaurant),
         "country": country,
         "city": city,
         "location": location,
         "platforms": platform_rows,
-        "items": matched_items,
-        "matched_item_count": len(matched_items),
-        "number_of_platforms_with_data": len(platform_rows),
+        "items": matched_items[:limit],
+        "matched_item_count": total_matched_item_count,
+        "items_truncated": total_matched_item_count > limit,
+        "number_of_platforms_with_data": len(menus),
     }
 
 
@@ -3111,21 +3515,9 @@ def compare_basket(
     conn = sqlite3.connect(DB_NAME)
     conn.row_factory = sqlite3.Row
     try:
-        snapshots = conn.execute(
-            """
-            SELECT id, platform, country, city, restaurant, location, collected_at,
-                     delivery_fee_aed, service_fee_aed, discount_aed, rating, eta_minutes
-            FROM restaurant_snapshots
-            WHERE
-                CASE WHEN LOWER(restaurant) = 'saravana bhavan'
-                     THEN 'saravanaa bhavan' ELSE LOWER(restaurant) END
-                    = LOWER(?)
-                AND LOWER(country) = LOWER(?)
-                AND LOWER(city) = LOWER(?)
-            ORDER BY platform, collected_at DESC, id DESC
-            """,
-            (_canonical_restaurant(restaurant), country, city),
-        ).fetchall()
+        menu_states = _latest_location_menu_states(
+            conn, restaurant=restaurant, country=country, city=city, location=location,
+        )
 
         platform_results: list[dict[str, Any]] = []
         complete_results: list[dict[str, Any]] = []
@@ -3136,18 +3528,12 @@ def compare_basket(
         ]
 
         for platform in platforms:
-            selected_snapshot = None
-            menu: dict[str, tuple[str, Decimal]] = {}
-            for snapshot in snapshots:
-                if snapshot["platform"].strip().casefold() != platform.casefold():
-                    continue
-                if not _location_matches(snapshot["location"], location):
-                    continue
-                candidate_menu = _basket_menu_items(conn, snapshot["id"])
-                if candidate_menu:
-                    selected_snapshot = snapshot
-                    menu = candidate_menu
-                    break
+            menu_state = menu_states.get(platform, {
+                "snapshot": None, "menu": {}, "status": "no_data",
+                "collected_at": None, "latest_collection_status": None,
+            })
+            selected_snapshot = menu_state["snapshot"]
+            menu = menu_state["menu"] if menu_state["status"] == "available" else {}
 
             matched_items: list[dict[str, Any]] = []
             missing_items: list[dict[str, Any]] = []
@@ -3217,10 +3603,10 @@ def compare_basket(
                 total_status = "items_only"
 
             platform_status = "unavailable" if not available else "complete" if complete else "partial"
-            collected_at = selected_snapshot["collected_at"] if available else None
+            collected_at = menu_state["collected_at"]
             freshness = (
                 get_snapshot_freshness(collected_at)
-                if available
+                if collected_at
                 else {
                     "age_minutes": None,
                     "freshness_status": None,
@@ -3228,6 +3614,8 @@ def compare_basket(
                     "should_refresh": True,
                 }
             )
+            if not available:
+                freshness["should_refresh"] = True
             confidence = _platform_confidence(
                 complete=complete,
                 cost_values=cost_values,
@@ -3267,8 +3655,10 @@ def compare_basket(
                 "platform": platform,
                 "available": available,
                 "status": platform_status,
-                "snapshot_id": selected_snapshot["id"] if available else None,
-                "snapshot_location": selected_snapshot["location"] if available else None,
+                "current_availability": menu_state["status"],
+                "latest_collection_status": menu_state["latest_collection_status"],
+                "snapshot_id": selected_snapshot["id"] if selected_snapshot is not None else None,
+                "snapshot_location": selected_snapshot["location"] if selected_snapshot is not None else None,
                 "collected_at": collected_at,
                 **freshness,
                 "items": basket_items,
@@ -3521,67 +3911,60 @@ def compare_menu_parity(
     conn = sqlite3.connect(DB_NAME)
     conn.row_factory = sqlite3.Row
     try:
-        candidates = conn.execute(
-            """
-            SELECT id, platform, country, city, restaurant, location, collected_at
-            FROM restaurant_snapshots
-            WHERE
-                CASE WHEN LOWER(restaurant) = 'saravana bhavan'
-                     THEN 'saravanaa bhavan' ELSE LOWER(restaurant) END
-                    = LOWER(?)
-                AND LOWER(country) = LOWER(?)
-                AND LOWER(city) = LOWER(?)
-            ORDER BY platform, collected_at DESC, id DESC
-            """,
-            (_canonical_restaurant(restaurant), country, city),
-        ).fetchall()
-
+        states = _latest_location_menu_states(
+            conn, restaurant=restaurant, country=country, city=city, location=location,
+        )
         selected: dict[str, dict[str, Any]] = {}
         for platform in platforms:
-            for snapshot in candidates:
-                if snapshot["platform"].strip().casefold() != platform.casefold():
-                    continue
-                if not _location_matches(snapshot["location"], location):
-                    continue
-                listed, available = _menu_parity_inventory(conn, snapshot["id"])
-                if not listed:
-                    continue
-                selected[platform] = {
-                    "snapshot": snapshot,
-                    "listed": listed,
-                    "available": available,
+            state = states[platform]
+            snapshot = state["snapshot"]
+            listed, available = (
+                _menu_parity_inventory(conn, snapshot["id"])
+                if snapshot is not None and state["status"] not in {
+                    "closed", "empty", "collection_failed", "collection_partial",
                 }
-                break
+                else ({}, {})
+            )
+            selected[platform] = {
+                "snapshot": snapshot,
+                "listed": listed,
+                "available": available,
+                "menu_available": bool(listed),
+                "status": state["status"],
+                "collected_at": state["collected_at"],
+            }
 
         platform_results: list[dict[str, Any]] = []
         for platform in platforms:
             data = selected.get(platform)
-            if data is None:
-                platform_results.append({
-                    "platform": platform,
-                    "available": False,
-                    "snapshot_id": None,
-                    "location": None,
-                    "collected_at": None,
-                    "total_items": None,
-                    "listed_items": None,
-                    "availability_rate": None,
-                })
-                continue
-            listed = data["listed"]
+            listed = data["listed"] if data else {}
             usable = data["available"]
-            platform_results.append({
+            snapshot = data["snapshot"]
+            collected_at = data["collected_at"] if data else None
+            freshness = get_snapshot_freshness(collected_at) if collected_at else {
+                "freshness_status": None,
+                "should_refresh": True,
+            }
+            if not data or not data["menu_available"]:
+                freshness["should_refresh"] = True
+            platform_result = {
                 "platform": platform,
-                "available": True,
-                "snapshot_id": data["snapshot"]["id"],
-                "location": data["snapshot"]["location"],
-                "collected_at": data["snapshot"]["collected_at"],
-                "total_items": len(usable),
-                "listed_items": len(listed),
-                "availability_rate": round(len(usable) / len(listed) * 100, 2),
-            })
+                "available": bool(data and data["menu_available"]),
+                "status": data["status"] if data else "no_data",
+                "snapshot_id": snapshot["id"] if snapshot is not None else None,
+                "location": snapshot["location"] if snapshot is not None else None,
+                "collected_at": collected_at,
+                "age_minutes": freshness.get("age_minutes"),
+                "freshness_status": freshness["freshness_status"],
+                "freshness_label": freshness.get("freshness_label"),
+                "should_refresh": freshness["should_refresh"],
+                "total_items": len(usable) if listed else None,
+                "listed_items": len(listed) if snapshot is not None else None,
+                "availability_rate": round(len(usable) / len(listed) * 100, 2) if listed else None,
+            }
+            platform_results.append(platform_result)
 
-        valid_platform_count = len(selected)
+        valid_platform_count = sum(data["menu_available"] for data in selected.values())
         parity_result: dict[str, Any] = {
             "shared_items": None,
             "platform_a_only_count": None,
@@ -3639,6 +4022,109 @@ def _parse_snapshot_time(value: str | None) -> datetime | None:
         return parsed.astimezone(timezone.utc)
     except (TypeError, ValueError, OverflowError):
         return None
+
+
+def _latest_location_menu_states(
+    conn: sqlite3.Connection,
+    *,
+    restaurant: str,
+    country: str,
+    city: str,
+    location: str,
+) -> dict[str, dict[str, Any]]:
+    from collectors.catalog import PLATFORM_CATALOG
+
+    platforms = [platform.name for platform in PLATFORM_CATALOG if platform.implemented]
+    snapshots = conn.execute(
+        """
+        SELECT id, platform, country, city, restaurant, location, collected_at,
+               rating, eta_minutes, delivery_fee_aed, service_fee_aed, discount_aed,
+               store_open, menu_status
+        FROM restaurant_snapshots
+        WHERE CASE WHEN LOWER(restaurant) = 'saravana bhavan'
+                   THEN 'saravanaa bhavan' ELSE LOWER(restaurant) END = LOWER(?)
+            AND LOWER(country) = LOWER(?) AND LOWER(city) = LOWER(?)
+        ORDER BY platform, collected_at DESC, id DESC
+        """,
+        (_canonical_restaurant(restaurant), country, city),
+    ).fetchall()
+    runs = conn.execute(
+        """
+        SELECT id, platform, location, started_at, completed_at, status, error_message, snapshot_id
+        FROM collection_runs
+        WHERE CASE WHEN LOWER(restaurant) = 'saravana bhavan'
+                   THEN 'saravanaa bhavan' ELSE LOWER(restaurant) END = LOWER(?)
+            AND LOWER(country) = LOWER(?) AND LOWER(city) = LOWER(?)
+        ORDER BY COALESCE(completed_at, started_at) DESC, id DESC
+        """,
+        (_canonical_restaurant(restaurant), country, city),
+    ).fetchall()
+
+    states: dict[str, dict[str, Any]] = {}
+    for platform in platforms:
+        snapshot = next((row for row in snapshots
+                         if row["platform"].strip().casefold() == platform.casefold()
+                         and _location_matches(row["location"], location)), None)
+        latest_run = next((row for row in runs
+                           if row["platform"].strip().casefold() == platform.casefold()
+                           and _location_matches(row["location"], location)), None)
+        run_time_value = (
+            latest_run["completed_at"] or latest_run["started_at"]
+            if latest_run is not None else None
+        )
+        run_time = _parse_snapshot_time(run_time_value)
+        snapshot_time = _parse_snapshot_time(snapshot["collected_at"]) if snapshot else None
+        run_status = str(latest_run["status"] or "").casefold() if latest_run else None
+
+        if run_status in {"failed", "error", "partial"} and (
+            snapshot is None
+            or run_time is None
+            or snapshot_time is None
+            or run_time >= snapshot_time
+        ):
+            states[platform] = {
+                "snapshot": None,
+                "menu": {},
+                "status": "collection_failed" if run_status != "partial" else "collection_partial",
+                "collected_at": run_time_value,
+                "latest_collection_status": run_status,
+            }
+            continue
+
+        if snapshot is None or (
+            latest_run is not None
+            and run_status == "success"
+            and latest_run["snapshot_id"] is None
+            and run_time is not None
+            and (snapshot_time is None or run_time >= snapshot_time)
+        ):
+            states[platform] = {
+                "snapshot": None,
+                "menu": {},
+                "status": "no_data",
+                "collected_at": run_time_value,
+                "latest_collection_status": run_status,
+            }
+            continue
+
+        menu = _basket_menu_items(conn, snapshot["id"])
+        menu_status = str(snapshot["menu_status"] or "").casefold()
+        if snapshot["store_open"] == 0 or menu_status in {"closed", "unavailable", "not_available"}:
+            status = "closed"
+        elif menu_status == "empty":
+            status = "empty"
+        elif menu:
+            status = "available"
+        else:
+            status = "no_usable_items"
+        states[platform] = {
+            "snapshot": snapshot,
+            "menu": menu,
+            "status": status,
+            "collected_at": snapshot["collected_at"],
+            "latest_collection_status": run_status,
+        }
+    return states
 
 
 def get_menu_price_history(
@@ -3708,17 +4194,37 @@ def get_menu_price_history(
             return None
         observations.sort(key=lambda observation: (_parse_snapshot_time(observation["collected_at"]), observation["snapshot_id"]))
         prices = [observation["price"] for observation in observations]
-        current = prices[-1]
+        latest_historical_price = prices[-1]
         average = sum(prices, Decimal("0")) / len(prices)
-        price_change = current - average
+        price_change = latest_historical_price - average
         percentage = price_change / average * Decimal("100") if average else None
         selected_history = observations[-limit:]
+        latest_states = _latest_location_menu_states(
+            conn, restaurant=restaurant, country=country, city=city, location=location,
+        )
+        latest_state = next(
+            (state for name, state in latest_states.items() if name.casefold() == platform.casefold()),
+            {"menu": {}, "status": "no_data", "collected_at": None},
+        )
+        current_match = latest_state["menu"].get(target)
+        current_availability = (
+            "available" if current_match is not None
+            else "item_unavailable_or_unlisted" if latest_state["status"] == "available"
+            else latest_state["status"]
+        )
+        freshness = (
+            get_snapshot_freshness(latest_state["collected_at"])
+            if latest_state["collected_at"] else {"freshness_status": None}
+        )
         return {
             "item": display_name,
             "platform": platform,
             "location": location,
             "days": days,
-            "current_price": float(current),
+            "current_price": float(current_match[1]) if current_match is not None else None,
+            "current_availability": current_availability,
+            "current_freshness_status": freshness["freshness_status"],
+            "latest_historical_price": float(latest_historical_price),
             "average_price": float(average),
             "minimum_price": float(min(prices)),
             "maximum_price": float(max(prices)),
@@ -3793,6 +4299,27 @@ def get_deal_intelligence(
             "freshness_status": None,
         }
 
+    if history["current_availability"] != "available":
+        return {
+            "restaurant": _canonical_restaurant(restaurant),
+            "item": history["item"],
+            "platform": platform,
+            "location": location,
+            "days": days,
+            "current_price": None,
+            "historical_average": history["average_price"],
+            "historical_minimum": history["minimum_price"],
+            "historical_maximum": history["maximum_price"],
+            "observation_count": history["observation_count"],
+            "difference_from_average": None,
+            "difference_from_average_pct": None,
+            "deal_status": "current_menu_unavailable",
+            "confidence": "low",
+            "freshness_status": history["current_freshness_status"],
+            "freshness_label": None,
+            "current_availability": history["current_availability"],
+        }
+
     freshness = get_snapshot_freshness(history["history"][-1]["collected_at"])
     difference = history["price_change"]
     difference_pct = history["price_change_percentage"]
@@ -3835,6 +4362,7 @@ def get_deal_intelligence(
         "confidence": confidence,
         "freshness_status": freshness["freshness_status"],
         "freshness_label": freshness["freshness_label"],
+        "current_availability": history["current_availability"],
     }
 
 
@@ -3846,36 +4374,13 @@ def _latest_location_menus(
     city: str,
     location: str,
 ) -> dict[str, dict[str, Any]]:
-    from collectors.catalog import PLATFORM_CATALOG
-
-    platforms = [platform.name for platform in PLATFORM_CATALOG if platform.implemented]
-    snapshots = conn.execute(
-        """
-        SELECT id, platform, country, city, restaurant, location, collected_at,
-               rating, eta_minutes, delivery_fee_aed, service_fee_aed, discount_aed
-        FROM restaurant_snapshots
-        WHERE
-            CASE WHEN LOWER(restaurant) = 'saravana bhavan'
-                 THEN 'saravanaa bhavan' ELSE LOWER(restaurant) END
-                = LOWER(?)
-            AND LOWER(country) = LOWER(?)
-            AND LOWER(city) = LOWER(?)
-        ORDER BY platform, collected_at DESC, id DESC
-        """,
-        (_canonical_restaurant(restaurant), country, city),
-    ).fetchall()
-    selected: dict[str, dict[str, Any]] = {}
-    for platform in platforms:
-        for snapshot in snapshots:
-            if snapshot["platform"].strip().casefold() != platform.casefold():
-                continue
-            if not _location_matches(snapshot["location"], location):
-                continue
-            menu = _basket_menu_items(conn, snapshot["id"])
-            if menu:
-                selected[platform] = {"snapshot": snapshot, "menu": menu}
-                break
-    return selected
+    return {
+        platform: {"snapshot": state["snapshot"], "menu": state["menu"]}
+        for platform, state in _latest_location_menu_states(
+            conn, restaurant=restaurant, country=country, city=city, location=location,
+        ).items()
+        if state["status"] == "available"
+    }
 
 
 def get_menu_intelligence(
@@ -4077,29 +4582,37 @@ def get_competitive_price(
     conn = sqlite3.connect(DB_NAME)
     conn.row_factory = sqlite3.Row
     try:
-        selected = _latest_location_menus(
-            conn,
-            restaurant=restaurant,
-            country=country,
-            city=city,
-            location=location,
+        states = _latest_location_menu_states(
+            conn, restaurant=restaurant, country=country, city=city, location=location,
         )
     finally:
         conn.close()
 
     target = _normalize_name(item)
     platform_prices: list[dict[str, Any]] = []
-    for platform, data in selected.items():
-        snapshot = data["snapshot"]
-        match = data["menu"].get(target)
-        freshness = get_snapshot_freshness(snapshot["collected_at"])
+    for platform, state in states.items():
+        snapshot = state["snapshot"]
+        match = state["menu"].get(target) if state["status"] == "available" else None
+        collected_at = state["collected_at"]
+        freshness = get_snapshot_freshness(collected_at) if collected_at else {
+            "age_minutes": None, "freshness_status": None,
+            "freshness_label": None, "should_refresh": True,
+        }
+        if match is None:
+            freshness["should_refresh"] = True
         platform_prices.append({
             "platform": platform,
-            "snapshot_id": snapshot["id"],
-            "location": snapshot["location"],
-            "collected_at": snapshot["collected_at"],
+            "snapshot_id": snapshot["id"] if snapshot is not None else None,
+            "location": snapshot["location"] if snapshot is not None else None,
+            "collected_at": collected_at,
             **freshness,
             "available": match is not None,
+            "current_availability": (
+                "available" if match is not None
+                else "item_unavailable_or_unlisted" if state["status"] == "available"
+                else state["status"]
+            ),
+            "latest_collection_status": state["latest_collection_status"],
             "item_name": match[0] if match else None,
             "item_price": float(match[1]) if match else None,
         })
@@ -4152,40 +4665,60 @@ def get_price_history(
     *,
     restaurant: str,
     item: str,
+    country: str | None = None,
+    city: str | None = None,
+    location: str | None = None,
     platform: str | None = None,
     days: int = 30,
+    limit: int = 200,
 ) -> list[dict[str, Any]]:
+    if not country or not city or not location:
+        return []
+    if days <= 0 or limit <= 0:
+        raise ValueError("days and limit must be positive")
     cutoff = (datetime.now() - timedelta(days=days)).isoformat()
     conn = sqlite3.connect(DB_NAME)
     conn.row_factory = sqlite3.Row
+    conn.create_function("cartly_location_matches", 2, _location_matches)
 
     filters = [
-        "LOWER(s.restaurant) = LOWER(?)",
+        "CASE WHEN LOWER(s.restaurant) = 'saravana bhavan' "
+        "THEN 'saravanaa bhavan' ELSE LOWER(s.restaurant) END = LOWER(?)",
+        "LOWER(s.country) = LOWER(?)",
+        "LOWER(s.city) = LOWER(?)",
+        "cartly_location_matches(s.location, ?) = 1",
         "LOWER(p.item_name) = LOWER(?)",
         _valid_price_sql("p.price_aed"),
         "s.collected_at >= ?",
     ]
-    values: list[Any] = [restaurant, item, cutoff]
+    values: list[Any] = [_canonical_restaurant(restaurant), country, city, location, item, cutoff]
     if platform:
         filters.append("LOWER(s.platform) = LOWER(?)")
         values.append(platform)
+    values.append(limit)
 
     rows = conn.execute(
         f"""
-        SELECT s.platform, p.item_name AS item, p.price_aed AS price,
-               s.collected_at
+         SELECT s.platform, p.item_name AS item, p.price_aed AS price,
+             s.collected_at, s.location
         FROM restaurant_snapshots s
         JOIN item_prices p ON p.snapshot_id = s.id
         WHERE {' AND '.join(filters)}
-        ORDER BY s.collected_at ASC, p.id ASC
+        ORDER BY s.collected_at DESC, p.id DESC
+        LIMIT ?
         """,
         values,
     ).fetchall()
     conn.close()
-    return [dict(row) for row in rows]
+    return [
+        {key: row[key] for key in ("platform", "item", "price", "collected_at")}
+        for row in reversed(rows)
+    ]
 
 
-def get_analytics() -> dict[str, Any]:
+def get_analytics(*, limit: int = 500) -> dict[str, Any]:
+    if limit <= 0:
+        raise ValueError("limit must be positive")
     conn = sqlite3.connect(DB_NAME)
     conn.row_factory = sqlite3.Row
 
@@ -4204,10 +4737,8 @@ def get_analytics() -> dict[str, Any]:
         """
     .format(valid_price_sql=_valid_price_sql("price_aed"))).fetchone()
 
-    average_prices = [
-        dict(row)
-        for row in conn.execute(
-            f"""
+    average_rows = conn.execute(
+        f"""
             SELECT s.platform, AVG(p.price_aed) AS average_price,
                    COUNT(*) AS observation_count
             FROM restaurant_snapshots s
@@ -4215,14 +4746,14 @@ def get_analytics() -> dict[str, Any]:
             WHERE {_valid_price_sql("p.price_aed")}
             GROUP BY s.platform
             ORDER BY s.platform
-            """
-        ).fetchall()
-    ]
+            LIMIT ?
+        """,
+        (limit + 1,),
+    ).fetchall()
+    average_prices = [dict(row) for row in average_rows[:limit]]
 
-    cheapest_by_item = [
-        dict(row)
-        for row in conn.execute(
-            f"""
+    cheapest_rows = conn.execute(
+        f"""
             WITH platform_prices AS (
                 SELECT p.item_name AS item, s.platform,
                        AVG(p.price_aed) AS average_price,
@@ -4241,14 +4772,14 @@ def get_analytics() -> dict[str, Any]:
             FROM ranked
             WHERE row_number = 1
             ORDER BY item
-            """
-        ).fetchall()
-    ]
+            LIMIT ?
+        """,
+        (limit + 1,),
+    ).fetchall()
+    cheapest_by_item = [dict(row) for row in cheapest_rows[:limit]]
 
-    price_changes = [
-        dict(row)
-        for row in conn.execute(
-            f"""
+    price_change_rows = conn.execute(
+        f"""
             WITH observations AS (
                 SELECT s.platform, p.item_name AS item, p.price_aed AS price,
                        s.collected_at,
@@ -4276,16 +4807,29 @@ def get_analytics() -> dict[str, Any]:
              AND last_obs.item = first_obs.item
             WHERE first_obs.first_row = 1 AND last_obs.last_row = 1
             ORDER BY first_obs.item, first_obs.platform
-            """
-        ).fetchall()
-    ]
+            LIMIT ?
+        """,
+        (limit + 1,),
+    ).fetchall()
+    price_changes = [dict(row) for row in price_change_rows[:limit]]
     conn.close()
 
+    truncated_sections = [
+        name
+        for name, rows in (
+            ("average_item_price_by_platform", average_rows),
+            ("cheapest_platform_by_item", cheapest_rows),
+            ("price_changes", price_change_rows),
+        )
+        if len(rows) > limit
+    ]
     return {
         **dict(totals),
         "average_item_price_by_platform": average_prices,
         "cheapest_platform_by_item": cheapest_by_item,
         "price_changes": price_changes,
+        "limit": limit,
+        "truncated_sections": truncated_sections,
     }
 
 
@@ -4896,44 +5440,42 @@ def get_restaurant_parity(
     country: str,
     city: str,
     location: str,
+    limit: int = 200,
 ) -> dict[str, Any]:
+    if limit <= 0:
+        raise ValueError("limit must be positive")
     conn = sqlite3.connect(DB_NAME)
     conn.row_factory = sqlite3.Row
+    conn.create_function("cartly_location_matches", 2, _location_matches)
     try:
-        snapshots = conn.execute(
-            """
-            SELECT id, platform, country, city, restaurant, location, collected_at
-            FROM restaurant_snapshots
-            WHERE CASE WHEN LOWER(restaurant) = 'saravana bhavan' THEN 'saravanaa bhavan' ELSE LOWER(restaurant) END = LOWER(?)
-              AND LOWER(country) = LOWER(?)
-              AND LOWER(city) = LOWER(?)
-            ORDER BY platform, collected_at DESC, id DESC
-            """,
-            (_canonical_restaurant(restaurant), country, city),
-        ).fetchall()
         latest_by_platform: dict[str, dict[str, Any]] = {}
-        for snapshot in snapshots:
-            if not _location_matches(snapshot["location"], location):
-                continue
-            platform_key = snapshot["platform"].strip().casefold()
-            if platform_key not in latest_by_platform:
-                latest_by_platform[platform_key] = dict(snapshot)
-
-        if not latest_by_platform:
-            return {
-                "status": "insufficient_data",
-                "restaurant": _canonical_restaurant(restaurant),
-                "country": country,
-                "city": city,
-                "location": location,
-                "platforms": [],
-                "price_mismatches": [],
-                "missing_items": [],
-                "price_changes": [],
-                "availability_differences": [],
-                "summary": {"platform_count": 0, "price_mismatch_count": 0, "missing_item_count": 0, "price_change_count": 0},
-                "limitations": ["No qualifying snapshots were found for the requested restaurant and location."],
-            }
+        platform_states: list[dict[str, Any]] = []
+        latest_states = _latest_location_menu_states(
+            conn, restaurant=restaurant, country=country, city=city, location=location,
+        )
+        for platform, state in latest_states.items():
+            snapshot = state["snapshot"]
+            freshness = (
+                get_snapshot_freshness(state["collected_at"])
+                if state["collected_at"] else {
+                    "age_minutes": None, "freshness_status": None,
+                    "freshness_label": None, "should_refresh": True,
+                }
+            )
+            if state["status"] != "available":
+                freshness["should_refresh"] = True
+            platform_states.append({
+                "platform": platform,
+                "available": state["status"] == "available",
+                "current_availability": state["status"],
+                "latest_collection_status": state["latest_collection_status"],
+                "snapshot_id": snapshot["id"] if snapshot is not None else None,
+                "location": snapshot["location"] if snapshot is not None else None,
+                "collected_at": state["collected_at"],
+                **freshness,
+            })
+            if snapshot is not None and state["status"] == "available":
+                latest_by_platform[platform.casefold()] = dict(snapshot)
 
         platform_data: dict[str, dict[str, dict[str, Any]]] = {}
         for platform_key, snapshot in latest_by_platform.items():
@@ -4948,7 +5490,13 @@ def get_restaurant_parity(
                     continue
                 grouped[normalized] = {
                     "name": row["item_name"],
-                    "price": _safe_float(row["price_aed"]),
+                    "price": (
+                        numeric_price
+                        if (numeric_price := _safe_float(row["price_aed"])) is not None
+                        and numeric_price > 0
+                        and row["available"] != 0
+                        else None
+                    ),
                     "available": None if row["available"] is None else bool(int(row["available"])),
                 }
             platform_data[platform_key] = {"snapshot": snapshot, "items": grouped}
@@ -5004,8 +5552,9 @@ def get_restaurant_parity(
                             "platform_b_available": other_item["available"],
                         })
 
-        for platform_key, data in platform_data.items():
-            snapshot = data["snapshot"]
+        for platform_key, state in latest_states.items():
+            snapshot = state["snapshot"]
+            platform_name = snapshot["platform"] if snapshot is not None else platform_key
             history_rows = conn.execute(
                 """
                 SELECT m.item_name, m.price_aed, m.available, s.collected_at
@@ -5015,19 +5564,20 @@ def get_restaurant_parity(
                   AND CASE WHEN LOWER(s.restaurant) = 'saravana bhavan' THEN 'saravanaa bhavan' ELSE LOWER(s.restaurant) END = LOWER(?)
                   AND LOWER(s.country) = LOWER(?)
                   AND LOWER(s.city) = LOWER(?)
-                  AND LOWER(COALESCE(s.location, '')) = LOWER(?)
+                  AND cartly_location_matches(s.location, ?) = 1
                 ORDER BY s.collected_at DESC, s.id DESC
                 """,
-                (snapshot["platform"], _canonical_restaurant(restaurant), country, city, location),
+                (platform_name, _canonical_restaurant(restaurant), country, city, location),
             ).fetchall()
             history_by_item: dict[str, list[dict[str, Any]]] = defaultdict(list)
             for row in history_rows:
                 normalized = _normalize_name(row["item_name"])
-                if not normalized:
+                numeric_price = _safe_float(row["price_aed"])
+                if not normalized or numeric_price is None or numeric_price <= 0:
                     continue
                 history_by_item[normalized].append({
                     "item_name": row["item_name"],
-                    "price": _safe_float(row["price_aed"]),
+                    "price": numeric_price,
                     "available": row["available"],
                     "collected_at": row["collected_at"],
                 })
@@ -5042,7 +5592,7 @@ def get_restaurant_parity(
                 delta = current["price"] - previous["price"]
                 pct = ((delta / previous["price"]) * 100.0) if previous["price"] else None
                 price_changes.append({
-                    "platform": snapshot["platform"],
+                    "platform": platform_name,
                     "item": item_key,
                     "previous_price": previous["price"],
                     "current_price": current["price"],
@@ -5064,6 +5614,12 @@ def get_restaurant_parity(
         ]
         if len(platform_data) < 2:
             limitations.append("Fewer than two valid platforms were available for comparison at this restaurant and location.")
+        result_sections = {
+            "price_mismatches": price_mismatches,
+            "missing_items": missing_items,
+            "price_changes": price_changes,
+            "availability_differences": availability_differences,
+        }
         return {
             "status": "ok" if summary["platform_count"] >= 2 else "insufficient_data",
             "restaurant": _canonical_restaurant(restaurant),
@@ -5071,11 +5627,14 @@ def get_restaurant_parity(
             "city": city,
             "location": location,
             "platforms": platform_names,
-            "price_mismatches": price_mismatches,
-            "missing_items": missing_items,
-            "price_changes": price_changes,
-            "availability_differences": availability_differences,
+            "platform_states": platform_states,
+            "price_mismatches": price_mismatches[:limit],
+            "missing_items": missing_items[:limit],
+            "price_changes": price_changes[:limit],
+            "availability_differences": availability_differences[:limit],
             "summary": summary,
+            "limit": limit,
+            "truncated_sections": [name for name, rows in result_sections.items() if len(rows) > limit],
             "limitations": limitations,
         }
     finally:
@@ -5087,6 +5646,7 @@ DATA_QUALITY_CHECKS = [
     "plausible_fees", "item_count_changes", "valid_unique_item_names", "collection_timestamps",
     "duplicate_name_classification", "source_price_reasons", "source_menu_state",
     "collection_run_outcomes", "canonical_mapping_coverage", "snapshot_freshness",
+    "suspicious_price_jumps",
 ]
 
 
@@ -5287,12 +5847,14 @@ def get_data_quality_report() -> dict[str, Any]:
 
         menu_rows = conn.execute(
             """SELECT m.id AS menu_item_id, s.id AS snapshot_id, s.restaurant, s.platform,
-                      s.location, m.item_name, m.price_aed, m.category, m.available,
+                 s.country, s.city, s.location, s.collected_at,
+                 m.item_name, m.price_aed, m.category, m.available,
                       m.platform_item_id
                FROM menu_items m JOIN restaurant_snapshots s ON s.id = m.snapshot_id
-               ORDER BY s.id"""
+             ORDER BY s.collected_at, s.id"""
         ).fetchall()
         duplicates_by_snapshot_name: dict[tuple[int, str], list[dict[str, Any]]] = defaultdict(list)
+        prices_by_item_context: defaultdict[tuple[str, ...], list[dict[str, Any]]] = defaultdict(list)
         for row in menu_rows:
             normalized = normalize_item_name(row["item_name"] or "")
             if not normalized:
@@ -5319,6 +5881,41 @@ def get_data_quality_report() -> dict[str, Any]:
                           menu_item_id=row["menu_item_id"], item_name=row["item_name"],
                           source_value=row["price_aed"], price_issue_reason=price_reason,
                                   value=row["price_aed"], unavailable=row["available"] == 0)
+            else:
+                prices_by_item_context[tuple(
+                    str(row[key] or "").casefold()
+                    for key in ("restaurant", "platform", "country", "city", "location")
+                ) + (normalized,)].append({
+                    "snapshot_id": row["snapshot_id"],
+                    "collected_at": row["collected_at"],
+                    "price": float(row["price_aed"]),
+                    "restaurant": row["restaurant"],
+                    "platform": row["platform"],
+                    "location": row["location"],
+                    "item_name": row["item_name"],
+                })
+
+        for observations in prices_by_item_context.values():
+            previous = None
+            for observation in observations:
+                if previous is not None and observation["snapshot_id"] == previous["snapshot_id"]:
+                    continue
+                if previous is not None:
+                    ratio = max(previous["price"], observation["price"]) / min(
+                        previous["price"], observation["price"]
+                    )
+                    if ratio >= 3:
+                        add_issue(
+                            "suspicious_price_jump",
+                            "Source price changed by at least 3x from the previous valid observation; review the source values.",
+                            severity="medium", restaurant=observation["restaurant"],
+                            platform=observation["platform"], location=observation["location"],
+                            snapshot_id=observation["snapshot_id"],
+                            item_name=observation["item_name"],
+                            previous_price=previous["price"], current_price=observation["price"],
+                            change_multiple=round(ratio, 2),
+                        )
+                previous = observation
 
         duplicate_classification_counts: defaultdict[str, int] = defaultdict(int)
         for (snapshot_id, normalized), records in duplicates_by_snapshot_name.items():

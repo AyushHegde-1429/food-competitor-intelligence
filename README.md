@@ -75,6 +75,155 @@ Key endpoints include:
 - `/saved-baskets`
 - `POST /saved-baskets/{basket_id}/compare`
 - `/restaurant-parity`
+- `/meta/locations`
+- `/meta/restaurants`
+- `/meta/summary`
+- `/menu`
+
+## Frontend API
+
+The JSON below is illustrative only; it is not live or seeded data.
+
+### Configuration
+
+`CARTLY_DB_PATH` selects the SQLite database. When unset or empty, Cartly uses the legacy relative `food_competitor.db` path. `CORS_ORIGINS` accepts comma-separated browser origins; whitespace and empty entries are ignored. With no origins configured, cross-origin access remains disabled. Credentials are enabled only when an explicit origin list is configured.
+
+### `GET /meta/locations`
+
+Returns distinct configured locations found in actual snapshot or collection-run records. Each entry has `country`, `city`, and the exact configured `location` identifier. Invalid/incomplete identities are omitted. An empty database returns `[]`.
+
+Illustrative success response:
+
+```json
+[
+	{"country": "UAE", "city": "Dubai", "location": "Dubai Silicon Oasis"}
+]
+```
+
+Illustrative empty response:
+
+```json
+[]
+```
+
+### `GET /meta/restaurants`
+
+Required query parameter: `location`. Optional filters: `country`, `city`. The location must exist in database records and match the configured catalog. Duplicate snapshots do not duplicate restaurant/platform identities.
+
+Each result contains `restaurant` (display name), `restaurant_id` (the identifier accepted by `/menu`), `platform`, `location`, `country`, and `city`.
+
+Missing `location` returns HTTP 422; an unknown location returns HTTP 404. If a location name matches multiple cities/countries, HTTP 400 asks for `city` and/or `country`; Cartly never chooses a match silently.
+
+Illustrative response:
+
+```json
+[
+	{
+		"restaurant": "McDonald's",
+		"restaurant_id": "McDonald's",
+		"platform": "Talabat",
+		"location": "Dubai Silicon Oasis",
+		"country": "UAE",
+		"city": "Dubai"
+	}
+]
+```
+
+### `GET /menu`
+
+Required: `restaurant`, `location`. Optional: `platform`, `q`, `limit` (default 50, range 1-100), and `country`/`city` to resolve an otherwise ambiguous location. The limit applies independently per platform. Search is a case-insensitive substring match on item names.
+
+Only the newest snapshot or collection attempt for the exact restaurant, platform, and configured location is considered. Closed, failed, empty, invalid, or missing current data returns no items and reports the state and `checked_at`; it never falls back to older prices. A stale but valid snapshot returns its real items with the existing freshness status/label and `should_refresh=true`. Unknown prices and availability remain `null`; invalid stored prices are not returned as valid prices. Invalid limits return HTTP 422; unknown location, restaurant, or unsupported platform returns HTTP 404; ambiguous location returns HTTP 400.
+
+Illustrative closed newest-snapshot response:
+
+```json
+{
+	"restaurant": "McDonald's",
+	"restaurant_id": "McDonald's",
+	"location": "Dubai Silicon Oasis",
+	"country": "UAE",
+	"city": "Dubai",
+	"q": null,
+	"limit": 50,
+	"limit_scope": "per_platform",
+	"platforms": [
+		{
+			"platform": "Talabat",
+			"restaurant": "McDonald's",
+			"location": "Dubai Silicon Oasis",
+			"status": "closed",
+			"available": false,
+			"snapshot_id": 123,
+			"checked_at": "2026-10-16T10:00:00+00:00",
+			"age_minutes": 5,
+			"freshness_status": "fresh",
+			"freshness_label": "Prices checked 5 min ago",
+			"should_refresh": true,
+			"invalid_item_count": 0,
+			"items_truncated": false,
+			"items": []
+		}
+	]
+}
+```
+
+Illustrative stale-but-valid item response (the values are examples, not current prices):
+
+```json
+{
+	"platform": "Talabat",
+	"restaurant": "McDonald's",
+	"location": "Dubai Silicon Oasis",
+	"status": "available",
+	"available": true,
+	"snapshot_id": 122,
+	"checked_at": "2026-10-14T10:00:00+00:00",
+	"freshness_status": "stale",
+	"should_refresh": true,
+	"items": [
+		{
+			"name": "Example item",
+			"price": null,
+			"price_status": "unknown",
+			"available": null,
+			"category": null,
+			"platform_item_id": null,
+			"platform": "Talabat",
+			"restaurant": "McDonald's",
+			"location": "Dubai Silicon Oasis",
+			"checked_at": "2026-10-14T10:00:00+00:00",
+			"status": "available",
+			"freshness_status": "stale",
+			"freshness_label": "Prices may be outdated — checked 2 days ago"
+		}
+	]
+}
+```
+
+Illustrative error response:
+
+```json
+{"detail": "Configured location not found"}
+```
+
+### `GET /meta/summary`
+
+Returns distinct configured location, platform, and restaurant counts, the latest run whose status is `success`, and a freshness distribution using the existing `fresh`, `recent`, `aging`, and `stale` thresholds. Attempts without a valid snapshot contribute to `unknown`; they do not become successful collection timestamps. Duplicate snapshots do not increase identity counts.
+
+Illustrative empty-database response:
+
+```json
+{
+	"locations": [],
+	"location_count": 0,
+	"platforms": [],
+	"platform_count": 0,
+	"restaurant_count": 0,
+	"latest_successful_collection_at": null,
+	"freshness_distribution": {"fresh": 0, "recent": 0, "aging": 0, "stale": 0, "unknown": 0}
+}
+```
 
 ## Data pipeline
 

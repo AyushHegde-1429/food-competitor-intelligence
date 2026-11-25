@@ -212,11 +212,208 @@ class CheckoutValidationAndBasketTests(unittest.TestCase):
         )
 
         changed = database.compare_saved_basket(basket_id=basket_id)
+        current_comparison = database.compare_latest(
+            restaurant=self.restaurant, item="Burger", country=self.country,
+            city=self.city, location=self.location,
+        )
 
         self.assertTrue(any(
             change["type"] == "item_became_unavailable" and change["platform"] == "Talabat"
             for change in changed["changes_detected"]
         ))
+        self.assertEqual({row["platform"] for row in current_comparison["results"]}, {"Noon Food"})
+
+    def test_latest_empty_menu_does_not_reuse_historical_priced_menu(self):
+        self._seed_two_platforms()
+        empty_time = (self.now + timedelta(minutes=1)).isoformat()
+        database.save_data({
+            "platform": "Talabat", "country": self.country, "city": self.city,
+            "restaurant": self.restaurant, "location": self.location, "rating": None,
+            "delivery_fee_aed": None, "service_fee_aed": None, "discount_aed": None,
+            "eta_minutes": None, "collected_at": empty_time,
+            "items": [], "menu_items": [], "store_open": True, "menu_status": "empty",
+        })
+
+        result = database.compare_basket(
+            restaurant=self.restaurant, country=self.country, city=self.city,
+            location=self.location, items=[{"name": "Burger", "quantity": 1}],
+        )
+
+        talabat = next(row for row in result["platforms"] if row["platform"] == "Talabat")
+        noon = next(row for row in result["platforms"] if row["platform"] == "Noon Food")
+        self.assertFalse(talabat["available"])
+        self.assertEqual(talabat["snapshot_id"], 3)
+        self.assertEqual(talabat["collected_at"], empty_time)
+        self.assertEqual(talabat["current_availability"], "empty")
+        self.assertTrue(talabat["should_refresh"])
+        self.assertTrue(noon["available"])
+        comparison = database.compare_latest(
+            restaurant=self.restaurant, item="Burger", country=self.country,
+            city=self.city, location=self.location,
+        )
+        self.assertEqual({row["platform"] for row in comparison["results"]}, {"Noon Food"})
+        states = {row["platform"]: row for row in comparison["platform_states"]}
+        self.assertEqual(states["Talabat"]["current_availability"], "empty")
+        self.assertEqual(states["Noon Food"]["current_availability"], "available")
+        with TestClient(api.app) as client:
+            api_comparison = client.get("/compare", params={
+                "restaurant": self.restaurant, "item": "Burger", "country": self.country,
+                "city": self.city, "location": self.location,
+            })
+        self.assertEqual(api_comparison.status_code, 200)
+        api_states = {row["platform"]: row for row in api_comparison.json()["platform_states"]}
+        self.assertEqual(api_states["Talabat"]["current_availability"], "empty")
+        menu_comparison = database.compare_menus(
+            restaurant=self.restaurant, country=self.country, city=self.city,
+            location=self.location,
+        )
+        talabat_menu = next(row for row in menu_comparison["platforms"] if row["platform"] == "Talabat")
+        self.assertFalse(talabat_menu["available"])
+        self.assertEqual(talabat_menu["status"], "empty")
+        parity = database.compare_menu_parity(
+            restaurant=self.restaurant, country=self.country, city=self.city,
+            location=self.location,
+        )
+        talabat_parity = next(row for row in parity["platforms"] if row["platform"] == "Talabat")
+        self.assertFalse(talabat_parity["available"])
+        self.assertEqual(talabat_parity["status"], "empty")
+        history = database.get_menu_price_history(
+            restaurant=self.restaurant, platform="Talabat", country=self.country,
+            city=self.city, location=self.location, item="Burger",
+        )
+        self.assertIsNone(history["current_price"])
+        self.assertEqual(history["current_availability"], "empty")
+        self.assertEqual(history["latest_historical_price"], 10)
+        self.assertEqual(history["history"][0]["price"], 10)
+
+        failed_time = (self.now + timedelta(minutes=2)).isoformat()
+        database.record_collection_run(
+            platform="Noon Food", country=self.country, city=self.city,
+            restaurant=self.restaurant, location=self.location,
+            started_at=failed_time, completed_at=failed_time, duration_seconds=1,
+            status="failed", snapshot_id=None, items_collected=0,
+            error_message="parser_error: invalid menu response",
+        )
+        failed_result = database.compare_basket(
+            restaurant=self.restaurant, country=self.country, city=self.city,
+            location=self.location, items=[{"name": "Burger", "quantity": 1}],
+        )
+        noon = next(row for row in failed_result["platforms"] if row["platform"] == "Noon Food")
+        self.assertFalse(noon["available"])
+        self.assertEqual(noon["current_availability"], "collection_failed")
+        self.assertEqual(noon["latest_collection_status"], "failed")
+        self.assertEqual(noon["collected_at"], failed_time)
+        failed_comparison = database.compare_latest(
+            restaurant=self.restaurant, item="Burger", country=self.country,
+            city=self.city, location=self.location,
+        )
+        failed_states = {row["platform"]: row for row in failed_comparison["platform_states"]}
+        self.assertEqual(failed_states["Noon Food"]["current_availability"], "collection_failed")
+        failed_history = database.get_menu_price_history(
+            restaurant=self.restaurant, platform="Noon Food", country=self.country,
+            city=self.city, location=self.location, item="Burger",
+        )
+        self.assertIsNone(failed_history["current_price"])
+        self.assertEqual(failed_history["current_availability"], "collection_failed")
+        self.assertEqual(failed_history["history"][0]["price"], 12)
+        all_unavailable = database.compare_menus(
+            restaurant=self.restaurant, country=self.country, city=self.city,
+            location=self.location,
+        )
+        self.assertEqual(all_unavailable["items"], [])
+        self.assertEqual(all_unavailable["number_of_platforms_with_data"], 0)
+        with TestClient(api.app) as client:
+            query = {
+                "restaurant": self.restaurant, "country": self.country,
+                "city": self.city, "location": self.location,
+            }
+            parity_response = client.get("/menu-parity", params=query)
+            self.assertEqual(parity_response.status_code, 200)
+            self.assertEqual(
+                {row["status"] for row in parity_response.json()["platforms"]},
+                {"empty", "collection_failed"},
+            )
+            intelligence_response = client.get("/menu-intelligence", params=query)
+            self.assertEqual(intelligence_response.status_code, 200)
+            competitive_response = client.get(
+                "/competitive-price", params={**query, "item": "Burger"},
+            )
+            self.assertEqual(competitive_response.status_code, 200)
+            self.assertEqual(
+                {row["current_availability"] for row in competitive_response.json()["platforms"]},
+                {"empty", "collection_failed"},
+            )
+            cart_response = client.post("/cart/compare", json={
+                **query, "items": [{"name": "Burger", "quantity": 1}],
+            })
+            self.assertEqual(cart_response.status_code, 200)
+
+    def test_closed_latest_snapshot_cannot_supply_attached_menu_rows(self):
+        self._seed_two_platforms()
+        closed_time = (self.now + timedelta(minutes=1)).isoformat()
+        database.save_data({
+            "platform": "Talabat", "country": self.country, "city": self.city,
+            "restaurant": self.restaurant, "location": self.location, "rating": None,
+            "delivery_fee_aed": None, "service_fee_aed": None, "discount_aed": None,
+            "eta_minutes": None, "collected_at": closed_time,
+            "items": [{"name": "Burger", "price_aed": 10}],
+            "menu_items": [{"name": "Burger", "price_aed": 10, "available": True}],
+            "store_open": False, "menu_status": "closed",
+        })
+
+        basket = database.compare_basket(
+            restaurant=self.restaurant, country=self.country, city=self.city,
+            location=self.location, items=[{"name": "Burger", "quantity": 1}],
+        )
+        talabat = next(row for row in basket["platforms"] if row["platform"] == "Talabat")
+        self.assertFalse(talabat["available"])
+        self.assertEqual(talabat["current_availability"], "closed")
+        self.assertTrue(talabat["should_refresh"])
+        self.assertEqual(database.compare_latest(
+            restaurant=self.restaurant, item="Burger", country=self.country,
+            city=self.city, location=self.location,
+        )["results"][0]["platform"], "Noon Food")
+
+    def test_legacy_partial_snapshot_is_not_a_current_menu_price(self):
+        snapshot_id = database.conn_execute(
+            "INSERT INTO restaurant_snapshots "
+            "(platform, country, city, restaurant, location, collected_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            ("Talabat", self.country, self.city, self.restaurant, self.location, self.now.isoformat()),
+        ).lastrowid
+        database.conn_execute(
+            "INSERT INTO item_prices(snapshot_id, item_name, price_aed) VALUES (?, ?, ?)",
+            (snapshot_id, "Burger", 10),
+        )
+
+        comparison = database.compare_latest(
+            restaurant=self.restaurant, item="Burger", country=self.country,
+            city=self.city, location=self.location,
+        )
+        talabat = next(row for row in comparison["platform_states"] if row["platform"] == "Talabat")
+
+        self.assertEqual(comparison["results"], [])
+        self.assertEqual(talabat["current_availability"], "no_usable_items")
+        self.assertEqual(talabat["snapshot_id"], snapshot_id)
+        menu_comparison = database.compare_menus(
+            restaurant=self.restaurant, country=self.country, city=self.city,
+            location=self.location,
+        )
+        self.assertEqual(menu_comparison["items"], [])
+        menu_state = next(row for row in menu_comparison["platforms"] if row["platform"] == "Talabat")
+        self.assertFalse(menu_state["available"])
+        self.assertEqual(menu_state["status"], "no_usable_items")
+
+    def test_current_item_comparison_keeps_cheapest_platform_order(self):
+        self._seed_two_platforms(prices_a=14, prices_b=10)
+
+        comparison = database.compare_latest(
+            restaurant=self.restaurant, item="Burger", country=self.country,
+            city=self.city, location=self.location,
+        )
+
+        self.assertEqual(comparison["cheapest_platform"], "Noon Food")
+        self.assertEqual([row["price"] for row in comparison["results"]], [10, 14])
 
     def test_checkout_and_basket_api_smoke_with_temporary_database(self):
         self._seed_two_platforms()

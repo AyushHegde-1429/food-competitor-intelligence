@@ -1,7 +1,7 @@
 import os
 import tempfile
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 import database
@@ -115,6 +115,91 @@ class LocationIsolationTests(unittest.TestCase):
             database.normalize_item_name("Chicken Wings 2 pcs"),
             database.normalize_item_name("Chicken Wings 4 pcs"),
         )
+
+    def test_similar_location_name_does_not_match_requested_location(self):
+        for platform in ("Talabat", "Noon Food"):
+            database.save_data({
+                "platform": platform, "country": "UAE", "city": "Dubai",
+                "restaurant": self.restaurant, "location": "New Marina", "rating": None,
+                "delivery_fee_aed": None, "service_fee_aed": None, "discount_aed": None,
+                "eta_minutes": None, "collected_at": datetime.now(timezone.utc).isoformat(),
+                "items": [{"name": "Test Burger", "price_aed": 1}],
+                "menu_items": [{"name": "Test Burger", "price_aed": 1, "available": True}],
+            })
+
+        result = database.compare_basket(
+            restaurant=self.restaurant, country="UAE", city="Dubai", location="Marina",
+            items=[{"name": "Test Burger", "quantity": 1}],
+        )
+
+        self.assertFalse(any(platform["available"] for platform in result["platforms"]))
+        comparison = database.compare_latest(
+            restaurant=self.restaurant, item="Test Burger", country="UAE", city="Dubai",
+            location="Marina",
+        )
+        self.assertEqual(comparison["results"], [])
+        self.assertEqual(comparison["status"], "current_item_unavailable")
+        self.assertEqual(database.compare_latest(
+            restaurant=self.restaurant, item="Test Burger", country="UAE", city="Dubai",
+        )["status"], "market_and_location_required")
+        menu_comparison = database.compare_menus(
+            restaurant=self.restaurant, country="UAE", city="Dubai", location="Marina",
+        )
+        self.assertEqual(menu_comparison["number_of_platforms_with_data"], 0)
+        self.assertEqual({platform["status"] for platform in menu_comparison["platforms"]}, {"no_data"})
+
+    def test_restaurant_parity_does_not_reuse_menu_after_failed_latest_run(self):
+        prior_time = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+        database.save_data({
+            "platform": "Talabat", "country": "UAE", "city": "Dubai",
+            "restaurant": self.restaurant, "location": "Dubai Silicon Oasis",
+            "rating": None, "delivery_fee_aed": None, "service_fee_aed": None,
+            "discount_aed": None, "eta_minutes": None, "collected_at": prior_time,
+            "items": [{"name": "Test Burger", "price_aed": 5}],
+            "menu_items": [{"name": "Test Burger", "price_aed": 5, "available": True}],
+        })
+        failed_at = datetime.now(timezone.utc).isoformat()
+        database.record_collection_run(
+            platform="Talabat", country="UAE", city="Dubai", restaurant=self.restaurant,
+            location="Dubai Silicon Oasis", started_at=failed_at, completed_at=failed_at,
+            duration_seconds=1, status="failed", snapshot_id=None, items_collected=0,
+            error_message="timeout",
+        )
+
+        parity = database.get_restaurant_parity(
+            restaurant=self.restaurant, country="UAE", city="Dubai",
+            location="Dubai Silicon Oasis",
+        )
+
+        states = {row["platform"]: row for row in parity["platform_states"]}
+        self.assertEqual(states["Talabat"]["current_availability"], "collection_failed")
+        self.assertFalse(states["Talabat"]["available"])
+        self.assertNotIn("Talabat", parity["platforms"])
+        self.assertEqual(parity["summary"]["platform_count"], 1)
+        self.assertTrue(any(row["platform"] == "Talabat" for row in parity["price_changes"]))
+
+    def test_restaurant_parity_history_matches_location_components(self):
+        for collected_at, price in (
+            ("2026-10-14T12:00:00+00:00", 20),
+            ("2026-10-15T12:00:00+00:00", 18),
+            ("2026-10-16T12:00:00+00:00", 0),
+        ):
+            database.save_data({
+                "platform": "Talabat", "country": "UAE", "city": "Dubai",
+                "restaurant": "Component Parity Cafe", "location": "Marina, Dubai",
+                "rating": None, "delivery_fee_aed": None, "service_fee_aed": None,
+                "discount_aed": None, "eta_minutes": None, "collected_at": collected_at,
+                "items": [{"name": "Burger", "price_aed": price}],
+                "menu_items": [{"name": "Burger", "price_aed": price, "available": True}],
+            })
+
+        parity = database.get_restaurant_parity(
+            restaurant="Component Parity Cafe", country="UAE", city="Dubai", location="Marina",
+        )
+
+        self.assertEqual(parity["summary"]["price_change_count"], 1)
+        self.assertEqual(parity["price_changes"][0]["previous_price"], 20)
+        self.assertEqual(parity["price_changes"][0]["current_price"], 18)
 
     def test_main_all_triggers_canonical_sync(self):
         result = {

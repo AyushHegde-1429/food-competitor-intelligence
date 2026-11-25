@@ -2,9 +2,11 @@ import json
 import sqlite3
 import sys
 import argparse
+from datetime import datetime, timezone
 from pathlib import Path
 
 import config
+import database as database_module
 from collectors import get_collector
 from configurations import (
     CONFIGURATION_CATALOG,
@@ -15,7 +17,9 @@ from database import (
     collect_all_configurations,
     create_database,
     save_data,
+    record_collection_run,
     sync_canonical_items_from_snapshots,
+    validate_collection_data,
 )
 
 
@@ -89,7 +93,7 @@ def main() -> int:
             from production_report import generate_production_validation_report
 
             result = generate_production_validation_report(
-                database_path=args.production_database or "food_competitor.db",
+                database_path=args.production_database or database_module.DB_NAME,
                 report_path=args.production_report_output,
             )
             print(json.dumps(result, indent=2, ensure_ascii=False))
@@ -169,6 +173,8 @@ def main() -> int:
 
     print(f"Collecting from {configuration.platform}: {configuration.url}")
 
+    started = datetime.now(timezone.utc)
+    started_at = started.isoformat()
     try:
         result = collector.collect(
             platform=configuration.platform,
@@ -179,14 +185,24 @@ def main() -> int:
             url=configuration.url,
             items=list(configuration.items),
         )
+        data = result.to_dict()
+        validate_collection_data(data)
     except Exception as exc:
+        completed = datetime.now(timezone.utc)
+        record_collection_run(
+            platform=configuration.platform, country=configuration.country,
+            city=configuration.city, restaurant=configuration.restaurant,
+            location=configuration.location, started_at=started_at,
+            completed_at=completed.isoformat(),
+            duration_seconds=(completed - started).total_seconds(),
+            status="failed", snapshot_id=None, items_collected=0,
+            error_message=str(exc),
+        )
         print("\n==============================")
         print("COLLECTION FAILED")
         print("==============================")
         print(exc)
         return 1
-
-    data = result.to_dict()
 
     print("\n==============================")
     print("COLLECTION SUCCESSFUL")
@@ -201,7 +217,18 @@ def main() -> int:
         json.dump(data, file, indent=2, ensure_ascii=False)
 
     print(f"\nSaved JSON to: {output_path}")
-    save_data(data, location=configuration.location)
+    snapshot_id = save_data(data, location=configuration.location)
+    completed = datetime.now(timezone.utc)
+    record_collection_run(
+        platform=configuration.platform, country=configuration.country,
+        city=configuration.city, restaurant=configuration.restaurant,
+        location=configuration.location, started_at=started_at,
+        completed_at=completed.isoformat(),
+        duration_seconds=(completed - started).total_seconds(),
+        status="success", snapshot_id=snapshot_id,
+        items_collected=len(data.get("menu_items") or data.get("items", [])),
+        error_message=None,
+    )
     print("Saved data to SQLite database.")
     return 0
 

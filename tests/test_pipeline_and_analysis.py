@@ -678,6 +678,126 @@ class PipelineAndAnalysisTests(unittest.TestCase):
         self.assertGreaterEqual(result["canonical_items_created"], 1)
         self.assertGreaterEqual(len(result["mappings_created"]), 1)
 
+    def test_history_and_list_endpoints_enforce_bounded_limits(self):
+        now = datetime.now(timezone.utc)
+        for minute in range(3):
+            collected_at = (now - timedelta(minutes=minute)).isoformat()
+            database.save_data({
+                "platform": "Talabat", "country": "UAE", "city": "Dubai",
+                "restaurant": "Limit Cafe", "location": "Marina", "rating": None,
+                "delivery_fee_aed": None, "service_fee_aed": None, "discount_aed": None,
+                "eta_minutes": None, "collected_at": collected_at,
+                "items": [{"name": "Burger", "price_aed": 10 + minute}],
+                "menu_items": [{"name": "Burger", "price_aed": 10 + minute}],
+            })
+        database.save_data({
+            "platform": "Talabat", "country": "UAE", "city": "Dubai",
+            "restaurant": "Limit Cafe", "location": "Deira", "rating": None,
+            "delivery_fee_aed": None, "service_fee_aed": None, "discount_aed": None,
+            "eta_minutes": None, "collected_at": (now + timedelta(minutes=1)).isoformat(),
+            "items": [{"name": "Burger", "price_aed": 999}],
+            "menu_items": [{"name": "Burger", "price_aed": 999}],
+        })
+
+        for basket_name in ("Lunch", "Dinner"):
+            database.save_basket(
+                basket_name=basket_name, restaurant="Limit Cafe", country="UAE",
+                city="Dubai", location="Marina", items=[{"name": "Burger", "quantity": 1}],
+            )
+
+        canonical = database.ensure_canonical_item(restaurant="Limit Cafe", canonical_name="Burger")
+        for platform in ("Talabat", "Noon Food"):
+            database.record_item_mapping(
+                canonical_item_id=canonical["id"], platform=platform,
+                platform_item_name=f"Burger {platform}", status="confirmed",
+            )
+        snapshot_id = database.save_data({
+            "platform": "Talabat", "country": "UAE", "city": "Dubai",
+            "restaurant": "Snapshot Limit Cafe", "location": "Marina", "rating": None,
+            "delivery_fee_aed": None, "service_fee_aed": None, "discount_aed": None,
+            "eta_minutes": None, "items": [
+                {"name": "Burger", "price_aed": 10}, {"name": "Fries", "price_aed": 5},
+            ],
+            "menu_items": [],
+        })
+        analytics = database.get_analytics(limit=1)
+        self.assertEqual(len(analytics["cheapest_platform_by_item"]), 1)
+        self.assertIn("cheapest_platform_by_item", analytics["truncated_sections"])
+
+        with TestClient(api.app) as client:
+            history = client.get("/history", params={
+                "restaurant": "Limit Cafe", "item": "Burger", "country": "UAE",
+                "city": "Dubai", "location": "Marina", "days": 30, "limit": 1,
+            })
+            self.assertEqual(history.status_code, 200)
+            self.assertEqual(len(history.json()), 1)
+            complete_history = client.get("/history", params={
+                "restaurant": "Limit Cafe", "item": "Burger", "country": "UAE",
+                "city": "Dubai", "location": "Marina", "days": 30, "limit": 10,
+            })
+            self.assertEqual([row["price"] for row in complete_history.json()], [12, 11, 10])
+            self.assertEqual(client.get("/history", params={
+                "restaurant": "Limit Cafe", "item": "Burger",
+            }).status_code, 422)
+            self.assertEqual(client.get("/history", params={
+                "restaurant": "Limit Cafe", "item": "Burger", "country": "UAE",
+                "city": "Dubai", "location": "Marina", "limit": 1001,
+            }).status_code, 422)
+
+            basket_list = client.get("/saved-baskets", params={"limit": 1})
+            self.assertEqual(basket_list.status_code, 200)
+            self.assertEqual(len(basket_list.json()), 1)
+            self.assertEqual(client.get("/saved-baskets", params={"limit": 501}).status_code, 422)
+
+            matches = client.get("/item-matches", params={"limit": 1})
+            self.assertEqual(matches.status_code, 200)
+            self.assertEqual(len(matches.json()), 1)
+            self.assertEqual(client.get("/item-matches", params={"limit": 501}).status_code, 422)
+            parity_response = client.get("/restaurant-parity", params={
+                "restaurant": "Limit Cafe", "country": "UAE", "city": "Dubai",
+                "location": "Marina", "limit": 1,
+            })
+            self.assertEqual(parity_response.status_code, 200)
+            self.assertEqual(parity_response.json()["limit"], 1)
+            self.assertEqual(client.get("/restaurant-parity", params={
+                "restaurant": "Limit Cafe", "country": "UAE", "city": "Dubai",
+                "location": "Marina", "limit": 501,
+            }).status_code, 422)
+            self.assertEqual(client.get("/compare-menu", params={
+                "restaurant": "Limit Cafe", "country": "UAE", "city": "Dubai",
+                "location": "Marina", "item_limit": 501,
+            }).status_code, 422)
+            analytics_response = client.get("/analytics", params={"limit": 1})
+            self.assertEqual(analytics_response.status_code, 200)
+            self.assertEqual(analytics_response.json()["limit"], 1)
+            self.assertEqual(client.get("/analytics", params={"limit": 1001}).status_code, 422)
+            snapshot = client.get(f"/snapshots/{snapshot_id}", params={"item_limit": 1})
+            self.assertEqual(snapshot.status_code, 200)
+            self.assertEqual(len(snapshot.json()["items"]), 1)
+            self.assertTrue(snapshot.json()["items_truncated"])
+            self.assertEqual(client.get(
+                f"/snapshots/{snapshot_id}", params={"item_limit": 5001},
+            ).status_code, 422)
+
+    def test_history_uses_canonical_restaurant_alias_identity(self):
+        snapshot_id = database.conn_execute(
+            "INSERT INTO restaurant_snapshots "
+            "(platform, country, city, restaurant, location, collected_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            ("Talabat", "UAE", "Dubai", "Saravana Bhavan", "Marina", datetime.now().isoformat()),
+        ).lastrowid
+        database.conn_execute(
+            "INSERT INTO item_prices(snapshot_id, item_name, price_aed) VALUES (?, ?, ?)",
+            (snapshot_id, "Burger", 15),
+        )
+
+        history = database.get_price_history(
+            restaurant="Saravanaa Bhavan", item="Burger", country="UAE", city="Dubai",
+            location="Marina", platform="Talabat",
+        )
+
+        self.assertEqual([row["price"] for row in history], [15])
+
 
 if __name__ == "__main__":
     unittest.main()
