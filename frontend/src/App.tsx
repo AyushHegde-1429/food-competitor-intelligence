@@ -1,4 +1,5 @@
 ﻿import { useCallback, useEffect, useState } from 'react'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { apiGet, ApiError } from './api/client'
 import type { MetaLocationResponse, MetaSummaryResponse } from './api/types'
 import { useSelection } from './store/SelectionContext'
@@ -11,6 +12,17 @@ function App() {
   const [error, setError] = useState<string | null>(null)
   const [retryCount, setRetryCount] = useState(0)
   const { selection, selectLocation, resetSelection } = useSelection()
+  const navigate = useNavigate()
+  const [searchParams] = useSearchParams()
+
+  useEffect(() => {
+    const country = searchParams.get('country') ?? ''
+    const city = searchParams.get('city') ?? ''
+    const location = searchParams.get('location') ?? ''
+    if (country || city || location) {
+      selectLocation({ country, city, location })
+    }
+  }, [searchParams, selectLocation])
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -42,15 +54,28 @@ function App() {
 
   const chooseCountry = (country: string) => {
     resetSelection()
-    if (country) selectLocation({ country, city: '', location: '' })
+    if (country) {
+      selectLocation({ country, city: '', location: '' })
+      navigate(`/?country=${encodeURIComponent(country)}`, { replace: true })
+    } else {
+      navigate('/', { replace: true })
+    }
   }
 
   const chooseCity = (city: string) => {
     selectLocation({ country: selection.country, city, location: '' })
+    const params = new URLSearchParams({ country: selection.country, city })
+    navigate(`/?${params}`, { replace: true })
   }
 
   const chooseLocation = (location: string) => {
     selectLocation({ country: selection.country, city: selection.city, location })
+    const params = new URLSearchParams({
+      country: selection.country,
+      city: selection.city,
+      location,
+    })
+    navigate(`/?${params}`, { replace: true })
   }
 
   return (
@@ -109,7 +134,22 @@ function App() {
       ) : null}
 
       {selection.location ? (
-        <p className="selected-location">Selected: {selection.country} / {selection.city} / {selection.location}</p>
+        <>
+          <p className="selected-location">Selected: {selection.country} / {selection.city} / {selection.location}</p>
+          <button
+            type="button"
+            onClick={() => {
+              const params = new URLSearchParams({
+                country: selection.country,
+                city: selection.city,
+                location: selection.location,
+              })
+              navigate(`/restaurants?${params}`)
+            }}
+          >
+            View restaurants
+          </button>
+        </>
       ) : null}
     </main>
   )

@@ -4,6 +4,15 @@ export interface MetaLocationResponse {
   location: string
 }
 
+export interface MetaRestaurantResponse {
+  restaurant: string
+  restaurant_id: string
+  platform: string
+  location: string
+  country: string
+  city: string
+}
+
 export interface MetaSummaryResponse {
   locations: MetaLocationResponse[]
   location_count: number

@@ -2,6 +2,7 @@ import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import App from './App'
+import { MemoryRouter } from 'react-router-dom'
 import { SelectionProvider } from './store/SelectionContext'
 
 vi.mock('./api/client', () => ({
@@ -31,7 +32,7 @@ describe('Location screen', () => {
         freshness_distribution: { fresh: 0, recent: 0, aging: 0, stale: 0, unknown: 0 },
       } as never
     })
-    render(<SelectionProvider><App /></SelectionProvider>)
+    render(<MemoryRouter><SelectionProvider><App /></SelectionProvider></MemoryRouter>)
     expect(await screen.findByText('No locations are available yet.')).toBeInTheDocument()
   })
 
@@ -50,7 +51,7 @@ describe('Location screen', () => {
       } as never
     })
 
-    render(<SelectionProvider><App /></SelectionProvider>)
+    render(<MemoryRouter><SelectionProvider><App /></SelectionProvider></MemoryRouter>)
     expect(await screen.findByRole('alert')).toHaveTextContent('Backend unavailable')
     await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
     await waitFor(() => expect(attempts).toBe(2))
@@ -65,7 +66,7 @@ describe('Location screen', () => {
         freshness_distribution: { fresh: 0, recent: 0, aging: 0, stale: 0, unknown: 1 },
       } as never
     })
-    render(<SelectionProvider><App /></SelectionProvider>)
+    render(<MemoryRouter><SelectionProvider><App /></SelectionProvider></MemoryRouter>)
     expect(await screen.findByText(/no data yet/i)).toBeInTheDocument()
   })
 })

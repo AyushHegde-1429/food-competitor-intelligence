@@ -4,23 +4,39 @@ export interface Selection {
   country: string
   city: string
   location: string
+  restaurantId: string
 }
+
+export type LocationSelection = Pick<Selection, 'country' | 'city' | 'location'>
 
 interface SelectionContextValue {
   selection: Selection
-  selectLocation: (selection: Selection) => void
+  selectLocation: (selection: LocationSelection) => void
+  selectRestaurant: (restaurantId: string) => void
   resetSelection: () => void
 }
 
-const emptySelection: Selection = { country: '', city: '', location: '' }
+const emptySelection: Selection = { country: '', city: '', location: '', restaurantId: '' }
 
 const SelectionContext = createContext<SelectionContextValue | undefined>(undefined)
 
 export function SelectionProvider({ children }: { children: ReactNode }) {
   const [selection, setSelection] = useState<Selection>(emptySelection)
 
-  const selectLocation = useCallback((nextSelection: Selection) => {
-    setSelection(nextSelection)
+  const selectLocation = useCallback((nextSelection: LocationSelection) => {
+    setSelection((current) => ({
+      ...nextSelection,
+      restaurantId:
+        current.country === nextSelection.country
+        && current.city === nextSelection.city
+        && current.location === nextSelection.location
+          ? current.restaurantId
+          : '',
+    }))
+  }, [])
+
+  const selectRestaurant = useCallback((restaurantId: string) => {
+    setSelection((current) => ({ ...current, restaurantId }))
   }, [])
 
   const resetSelection = useCallback(() => {
@@ -28,7 +44,7 @@ export function SelectionProvider({ children }: { children: ReactNode }) {
   }, [])
 
   return (
-    <SelectionContext.Provider value={{ selection, selectLocation, resetSelection }}>
+    <SelectionContext.Provider value={{ selection, selectLocation, selectRestaurant, resetSelection }}>
       {children}
     </SelectionContext.Provider>
   )
