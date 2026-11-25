@@ -1,0 +1,30 @@
+﻿:root {
+  font-family: Inter, system-ui, sans-serif;
+  color: #172033;
+  background: #f6f8fb;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+}
+
+* { box-sizing: border-box; }
+
+body { margin: 0; min-width: 320px; min-height: 100vh; }
+
+main { width: min(720px, calc(100% - 32px)); margin: 48px auto; }
+
+header { margin-bottom: 28px; }
+
+.eyebrow { margin: 0 0 6px; color: #5b6475; font-weight: 700; text-transform: uppercase; letter-spacing: 0.12em; }
+h1 { margin: 0 0 8px; font-size: clamp(32px, 6vw, 52px); }
+.summary-line { margin: 0; color: #596176; }
+
+.location-form { display: grid; gap: 16px; padding: 24px; background: white; border: 1px solid #e4e8ef; border-radius: 16px; }
+.location-form label { display: grid; gap: 8px; font-weight: 700; }
+.location-form select { width: 100%; padding: 12px; border: 1px solid #bac3d0; border-radius: 8px; background: white; font: inherit; }
+.location-form select:disabled { background: #edf0f4; }
+
+.error-panel { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px; border: 1px solid #d94a4a; border-radius: 12px; background: #fff5f5; }
+.error-panel p { margin: 0; }
+button { cursor: pointer; border: 0; border-radius: 8px; padding: 10px 16px; background: #2457d6; color: white; font-weight: 700; }
+.empty-state, [role='status'] { padding: 24px; border-radius: 12px; background: white; border: 1px solid #e4e8ef; }
+.selected-location { margin-top: 16px; color: #2457d6; font-weight: 700; }
