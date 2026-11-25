@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Link, useSearchParams } from 'react-router-dom'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { apiGet, ApiError } from './api/client'
 import type { MetaRestaurantResponse } from './api/types'
 import { groupRestaurants } from './restaurantGroups'
@@ -22,6 +22,7 @@ function Restaurants() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [retryCount, setRetryCount] = useState(0)
+  const navigate = useNavigate()
 
   useEffect(() => {
     selectLocation({ country, city, location })
@@ -103,7 +104,16 @@ function Restaurants() {
                 <button
                   type="button"
                   aria-pressed={selected}
-                  onClick={() => selectRestaurant(group.restaurant_id)}
+                  onClick={() => {
+                    selectRestaurant(group.restaurant_id)
+                    const params = new URLSearchParams({
+                      country,
+                      city,
+                      location,
+                      restaurant_id: group.restaurant_id,
+                    })
+                    navigate(`/menu?${params}`)
+                  }}
                 >
                   {selected ? 'Selected' : 'Select restaurant'}
                 </button>

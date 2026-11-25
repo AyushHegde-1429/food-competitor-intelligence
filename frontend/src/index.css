@@ -32,3 +32,15 @@ button { cursor: pointer; border: 0; border-radius: 8px; padding: 10px 16px; bac
 .restaurant-card { display: grid; gap: 8px; padding: 20px; background: white; border: 1px solid #e4e8ef; border-radius: 16px; }
 .restaurant-card h2, .restaurant-card p { margin: 0; }
 .restaurant-card button { justify-self: start; }
+.page-links { display: flex; gap: 16px; margin-top: 12px; }
+.menu-controls { display: flex; gap: 16px; align-items: end; margin-bottom: 20px; }
+.menu-controls label { display: flex; gap: 8px; align-items: center; }
+.menu-controls input[type='text'], .menu-controls input:not([type]) { padding: 10px; border: 1px solid #bac3d0; border-radius: 8px; }
+.platform-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; }
+.platform-card { padding: 20px; background: white; border: 1px solid #e4e8ef; border-radius: 16px; }
+.freshness-badge { display: inline-block; padding: 4px 8px; border-radius: 999px; background: #edf0f4; }
+.warning { color: #9a6700; }
+.menu-items { list-style: none; padding: 0; margin: 16px 0 0; display: grid; gap: 10px; }
+.menu-items li { display: grid; gap: 4px; padding: 12px; border: 1px solid #edf0f4; border-radius: 8px; }
+.category, .unavailable { color: #667085; }
+@media (max-width: 640px) { .platform-grid { grid-template-columns: 1fr; } .menu-controls { flex-direction: column; align-items: stretch; } }
