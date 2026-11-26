@@ -11,9 +11,29 @@
 - The meaning of Talabat's `deliveryFee` field remains unresolved. The
   collector requests could not provide payload evidence for this field.
 
-## Scheduler platform control
+  ## Platform terms
 
-`SCHEDULE_PLATFORMS` is a comma-separated allowlist for scheduled collection.
+  Fetched once on 2026-11-26:
+
+  - `https://www.talabat.com/robots.txt` returned a robots file containing
+    `User-agent: *` and sitemap URLs, with no `Allow` or `Disallow` directives
+    in the fetched response. No access permission or restriction is inferred
+    from this observation.
+  - `https://www.talabat.com/uae/terms-and-conditions` returned HTTP 404. No
+    terms passage was available from that URL; it was not retried.
+
+  The current Talabat collector sends this `User-Agent` value, which presents
+  the request as a browser:
+
+  ```text
+  Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36
+  ```
+
+  The collector does not use this as a workaround for access blocking.
+
+  ## Scheduler platform control
+
+  `SCHEDULE_PLATFORMS` is a comma-separated allowlist for scheduled collection.
 It defaults to `Noon Food`; Talabat targets are skipped unless `Talabat` is
 included explicitly. This setting controls scheduler target selection and
 does not change API access or platform data already stored in the database.
