@@ -1521,6 +1521,26 @@ def analytics(limit: int = Query(default=500, ge=1, le=1000)) -> AnalyticsRespon
     return AnalyticsResponse(**get_analytics(limit=limit))
 
 
+@app.get("/analytics/parity")
+def analytics_parity(
+    restaurant: str = Query(..., min_length=1),
+    country: str = Query(..., min_length=1),
+    city: str = Query(..., min_length=1),
+    location: str = Query(..., min_length=1),
+) -> dict[str, Any]:
+    from analytics import get_menu_parity
+
+    try:
+        return get_menu_parity(
+            restaurant=restaurant,
+            country=country,
+            city=city,
+            location=location,
+        )
+    except sqlite3.Error as exc:
+        raise HTTPException(status_code=500, detail="Parity analytics lookup failed") from exc
+
+
 @app.get("/snapshots")
 def snapshots(
     platform: str | None = None,
