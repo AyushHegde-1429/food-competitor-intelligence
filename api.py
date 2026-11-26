@@ -75,6 +75,22 @@ class CollectionResponse(BaseModel):
     data: dict[str, Any]
 
 
+class CollectionPlatformHealth(BaseModel):
+    platform: str
+    last_successful_snapshot_at: str | None
+    age_seconds: float | None
+    stale: bool
+
+
+class CollectionSchedulerHealth(BaseModel):
+    last_run_at: str | None
+    targets_ok: int
+    targets_failed: int
+    blocked_hosts: list[str]
+    interval_minutes: int
+    platforms: list[CollectionPlatformHealth]
+
+
 class MetaLocationResponse(BaseModel):
     country: str
     city: str
@@ -670,6 +686,19 @@ def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
+@app.get("/health/collection", response_model=CollectionSchedulerHealth)
+def collection_scheduler_health() -> CollectionSchedulerHealth:
+    from scheduler import collection_health
+
+    try:
+        return CollectionSchedulerHealth(**collection_health())
+    except (OSError, sqlite3.Error, ValueError) as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Collection health is unavailable",
+        ) from exc
+
+
 @app.get("/market-analysis", response_model=MarketAnalysisResponse)
 def market_analysis(
     restaurant: str | None = None,
@@ -924,7 +953,7 @@ def item_matches(
     status: str | None = None,
     limit: int = Query(default=100, ge=1, le=500),
 ) -> list[dict[str, Any]]:
-    conn = sqlite3.connect(database_module.DB_NAME)
+    conn = database_module.connect_database()
     conn.row_factory = sqlite3.Row
     try:
         where = []
@@ -960,7 +989,7 @@ def item_mapping_manual_review(
     request: ItemMappingReviewRequest,
     mapping_id: int = Query(..., ge=1),
 ) -> dict[str, Any]:
-    conn = sqlite3.connect(database_module.DB_NAME)
+    conn = database_module.connect_database()
     try:
         conn.execute(
             "UPDATE item_mappings SET status = ?, match_method = ?, confidence = ?, updated_at = ? WHERE id = ?",

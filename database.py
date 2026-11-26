@@ -7,10 +7,17 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from statistics import median
-from typing import Any
+from typing import Any, Callable
 
 
 DB_NAME = os.environ.get("CARTLY_DB_PATH") or "food_competitor.db"
+SQLITE_BUSY_TIMEOUT_MS = 5000
+
+
+def connect_database() -> sqlite3.Connection:
+    conn = sqlite3.connect(DB_NAME, timeout=SQLITE_BUSY_TIMEOUT_MS / 1000)
+    conn.execute(f"PRAGMA busy_timeout = {SQLITE_BUSY_TIMEOUT_MS}")
+    return conn
 
 
 def _valid_price_sql(price_expression: str) -> str:
@@ -28,7 +35,7 @@ def _ensure_column(conn: sqlite3.Connection, table_name: str, column_name: str, 
 
 
 def conn_execute(query: str, params: tuple[Any, ...] = ()) -> sqlite3.Cursor:
-    conn = sqlite3.connect(DB_NAME)
+    conn = connect_database()
     conn.row_factory = sqlite3.Row
     cursor = conn.cursor()
     cursor.execute(query, params)
@@ -38,8 +45,9 @@ def conn_execute(query: str, params: tuple[Any, ...] = ()) -> sqlite3.Cursor:
 
 
 def create_database() -> None:
-    conn = sqlite3.connect(DB_NAME)
+    conn = connect_database()
     cursor = conn.cursor()
+    cursor.execute("PRAGMA journal_mode = WAL")
     cursor.execute("PRAGMA foreign_keys = ON")
 
     cursor.execute("""
@@ -106,6 +114,16 @@ def create_database() -> None:
             snapshot_id INTEGER,
             items_collected INTEGER,
             error_message TEXT
+        )
+    """)
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS scheduler_heartbeat (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            last_run_at TEXT,
+            targets_ok INTEGER NOT NULL,
+            targets_failed INTEGER NOT NULL,
+            blocked_hosts TEXT NOT NULL
         )
     """)
 
@@ -322,7 +340,7 @@ def record_collection_run(
     items_collected: int = 0,
     error_message: str | None = None,
 ) -> dict[str, Any]:
-    conn = sqlite3.connect(DB_NAME)
+    conn = connect_database()
     conn.row_factory = sqlite3.Row
     cursor = conn.cursor()
     cursor.execute(
@@ -369,7 +387,7 @@ def record_collection_run(
 
 
 def get_collection_runs(*, limit: int = 50) -> list[dict[str, Any]]:
-    conn = sqlite3.connect(DB_NAME)
+    conn = connect_database()
     conn.row_factory = sqlite3.Row
     rows = conn.execute(
         "SELECT * FROM collection_runs ORDER BY started_at DESC LIMIT ?",
@@ -389,7 +407,7 @@ def get_collection_health_report(
     country: str | None = None, city: str | None = None, location: str | None = None,
 ) -> dict[str, Any]:
     """Summarize persisted collection outcomes and report deterministic health findings."""
-    conn = sqlite3.connect(DB_NAME)
+    conn = connect_database()
     conn.row_factory = sqlite3.Row
     issues: list[dict[str, Any]] = []
     now = datetime.now(timezone.utc)
@@ -1038,7 +1056,7 @@ def record_checkout_feedback(
         actual_checkout_total=actual_checkout_total,
     )
     timestamp = _current_timestamp()
-    conn = sqlite3.connect(DB_NAME)
+    conn = connect_database()
     conn.row_factory = sqlite3.Row
     cursor = conn.cursor()
     cursor.execute(
@@ -1080,7 +1098,7 @@ def record_checkout_feedback(
 
 
 def get_checkout_feedback_summary() -> dict[str, Any]:
-    conn = sqlite3.connect(DB_NAME)
+    conn = connect_database()
     conn.row_factory = sqlite3.Row
     rows = conn.execute(
         "SELECT * FROM checkout_feedback "
@@ -1203,7 +1221,7 @@ def record_checkout_validation(
         actual_checkout_total=actual_total,
     )
     now = _current_timestamp()
-    conn = sqlite3.connect(DB_NAME)
+    conn = connect_database()
     cursor = conn.cursor()
     cursor.execute(
         """INSERT INTO checkout_feedback (
@@ -1254,7 +1272,7 @@ def get_checkout_validation_summary(
     *, restaurant: str | None = None, country: str | None = None,
     city: str | None = None, location: str | None = None, platform: str | None = None,
 ) -> dict[str, Any]:
-    conn = sqlite3.connect(DB_NAME)
+    conn = connect_database()
     conn.row_factory = sqlite3.Row
     filters = ["validation_source = ?"]
     values: list[Any] = [REAL_CHECKOUT_SOURCE]
@@ -1325,7 +1343,7 @@ def save_basket(
     alert_threshold_pct: float | None = None,
     alert_direction: str = "lower",
 ) -> int:
-    conn = sqlite3.connect(DB_NAME)
+    conn = connect_database()
     cursor = conn.cursor()
     timestamp = _current_timestamp()
     cursor.execute(
@@ -1360,7 +1378,7 @@ def save_basket(
 
 
 def get_saved_basket(*, basket_id: int) -> dict[str, Any] | None:
-    conn = sqlite3.connect(DB_NAME)
+    conn = connect_database()
     conn.row_factory = sqlite3.Row
     row = conn.execute(
         "SELECT * FROM saved_baskets WHERE id = ?",
@@ -1399,7 +1417,7 @@ def list_saved_baskets(
 ) -> list[dict[str, Any]]:
     if limit <= 0:
         raise ValueError("limit must be positive")
-    conn = sqlite3.connect(DB_NAME)
+    conn = connect_database()
     conn.row_factory = sqlite3.Row
     where = []
     values: list[Any] = []
@@ -1444,7 +1462,7 @@ def list_saved_baskets(
 
 
 def update_basket(*, basket_id: int, **kwargs: Any) -> dict[str, Any]:
-    conn = sqlite3.connect(DB_NAME)
+    conn = connect_database()
     cursor = conn.cursor()
     row = conn.execute("SELECT * FROM saved_baskets WHERE id = ?", (basket_id,)).fetchone()
     if row is None:
@@ -1520,7 +1538,7 @@ def compare_saved_basket(*, basket_id: int) -> dict[str, Any]:
     )
     comparison_time = _current_timestamp()
     items_signature = _saved_basket_item_signature(basket["items"])
-    conn = sqlite3.connect(DB_NAME)
+    conn = connect_database()
     conn.row_factory = sqlite3.Row
     previous_row = conn.execute(
         "SELECT comparison_json, basket_items_json, compared_at FROM saved_basket_comparisons "
@@ -1618,7 +1636,7 @@ def compare_saved_basket(*, basket_id: int) -> dict[str, Any]:
 
 
 def delete_basket(*, basket_id: int) -> dict[str, Any]:
-    conn = sqlite3.connect(DB_NAME)
+    conn = connect_database()
     cursor = conn.cursor()
     cursor.execute("DELETE FROM saved_basket_comparisons WHERE basket_id = ?", (basket_id,))
     cursor.execute("DELETE FROM basket_alerts WHERE basket_id = ?", (basket_id,))
@@ -1662,6 +1680,7 @@ def execute_collection_run(
     *,
     configuration: Any,
     continue_on_error: bool = True,
+    failure_status: Callable[[Exception], str] | None = None,
 ) -> dict[str, Any]:
     from collectors import get_collector
 
@@ -1710,6 +1729,7 @@ def execute_collection_run(
     except Exception as exc:
         completed = datetime.now(timezone.utc).isoformat()
         duration = (datetime.now(timezone.utc) - datetime.fromisoformat(started.replace("Z", "+00:00"))).total_seconds()
+        status = failure_status(exc) if failure_status is not None else "failed"
         run = record_collection_run(
             platform=configuration.platform,
             country=configuration.country,
@@ -1719,14 +1739,14 @@ def execute_collection_run(
             started_at=started,
             completed_at=completed,
             duration_seconds=duration,
-            status="failed",
+            status=status,
             snapshot_id=None,
             items_collected=0,
             error_message=str(exc),
         )
         if not continue_on_error:
             raise
-        return {"status": "failed", "error": str(exc), "run": run, "configuration": configuration.model_dump() if hasattr(configuration, "model_dump") else vars(configuration)}
+        return {"status": status, "error": str(exc), "run": run, "configuration": configuration.model_dump() if hasattr(configuration, "model_dump") else vars(configuration)}
 
 
 def collect_all_configurations(*, configurations: list[Any] | None = None, platform: str | None = None, country: str | None = None, city: str | None = None, restaurant: str | None = None, location: str | None = None) -> list[dict[str, Any]]:
@@ -1754,7 +1774,7 @@ def ensure_canonical_item(*, restaurant: str, canonical_name: str, category: str
     normalized_name = normalize_item_name(canonical_name)
     if not normalized_name:
         raise ValueError("canonical_name must not be empty")
-    conn = sqlite3.connect(DB_NAME)
+    conn = connect_database()
     conn.row_factory = sqlite3.Row
     existing = conn.execute(
         "SELECT * FROM canonical_items WHERE restaurant = ? AND normalized_name = ?",
@@ -1785,7 +1805,7 @@ def ensure_canonical_item(*, restaurant: str, canonical_name: str, category: str
 def record_item_mapping(*, canonical_item_id: int, platform: str, platform_item_name: str, platform_item_name_normalized: str | None = None, match_method: str = "exact_normalized", confidence: float = 1.0, status: str = "confirmed") -> dict[str, Any]:
     normalized = normalize_item_name(platform_item_name) if platform_item_name_normalized is None else platform_item_name_normalized
     now = _current_timestamp()
-    conn = sqlite3.connect(DB_NAME)
+    conn = connect_database()
     conn.row_factory = sqlite3.Row
     cursor = conn.cursor()
     cursor.execute(
@@ -1818,7 +1838,7 @@ def record_fee_observation(*, snapshot_id: int | None, platform: str, restaurant
     ts = collected_at or _current_timestamp()
     country = country or ""
     city = city or ""
-    conn = sqlite3.connect(DB_NAME)
+    conn = connect_database()
     cursor = conn.cursor()
     cursor.execute(
         """
@@ -1863,7 +1883,7 @@ def record_availability_observation(*, snapshot_id: int | None, platform: str, r
     ts = collected_at or _current_timestamp()
     country = country or ""
     city = city or ""
-    conn = sqlite3.connect(DB_NAME)
+    conn = connect_database()
     cursor = conn.cursor()
     cursor.execute(
         """
@@ -1908,7 +1928,7 @@ def record_promotion_observation(*, snapshot_id: int | None, platform: str, rest
     ts = collected_at or _current_timestamp()
     country = country or ""
     city = city or ""
-    conn = sqlite3.connect(DB_NAME)
+    conn = connect_database()
     cursor = conn.cursor()
     cursor.execute(
         """
@@ -1950,7 +1970,7 @@ def record_promotion_observation(*, snapshot_id: int | None, platform: str, rest
 
 
 def sync_canonical_items_from_snapshots(*, restaurant: str, country: str | None = None, city: str | None = None, location: str | None = None) -> dict[str, Any]:
-    conn = sqlite3.connect(DB_NAME)
+    conn = connect_database()
     conn.row_factory = sqlite3.Row
     filters = ["LOWER(s.restaurant) = LOWER(?)"]
     values: list[Any] = [restaurant]
@@ -2031,7 +2051,7 @@ def match_item_names(item_name: str, platform: str, restaurant: str) -> bool:
     normalized_name = normalize_item_name(item_name)
     if not normalized_name:
         return False
-    conn = sqlite3.connect(DB_NAME)
+    conn = connect_database()
     conn.row_factory = sqlite3.Row
     row = conn.execute(
         """
@@ -2114,7 +2134,7 @@ def evaluate_labelled_item_pairs(pairs: list[dict[str, Any]]) -> dict[str, Any]:
 def generate_item_match_candidates(
     *, restaurant: str, country: str, city: str, location: str, limit: int = 200
 ) -> list[dict[str, Any]]:
-    conn = sqlite3.connect(DB_NAME)
+    conn = connect_database()
     conn.row_factory = sqlite3.Row
     mapping_rows = conn.execute(
         """
@@ -2238,7 +2258,7 @@ def review_item_match_candidate(
 
     normalized_a = normalize_item_name(item_a)
     normalized_b = normalize_item_name(item_b)
-    conn = sqlite3.connect(DB_NAME)
+    conn = connect_database()
     conn.row_factory = sqlite3.Row
     canonical_row = conn.execute(
         "SELECT id FROM canonical_items WHERE restaurant = ? AND normalized_name = ?",
@@ -2259,7 +2279,7 @@ def review_item_match_candidate(
     reviewed_platform = platform_b
     reviewed_item = item_b
     normalized = normalized_b
-    conn = sqlite3.connect(DB_NAME)
+    conn = connect_database()
     conn.row_factory = sqlite3.Row
     existing = conn.execute(
         "SELECT * FROM item_mappings WHERE platform = ? AND normalized_name = ?",
@@ -2330,7 +2350,7 @@ def review_item_match_candidate(
 
 
 def save_data(data: dict[str, Any], *, location: str | None = None) -> int:
-    conn = sqlite3.connect(DB_NAME)
+    conn = connect_database()
 
     cursor = conn.cursor()
     cursor.execute("PRAGMA foreign_keys = ON")
@@ -2503,7 +2523,7 @@ def list_snapshots(
     restaurant: str | None = None,
     limit: int = 50,
 ) -> list[dict[str, Any]]:
-    conn = sqlite3.connect(DB_NAME)
+    conn = connect_database()
     conn.row_factory = sqlite3.Row
 
     filters = []
@@ -2536,7 +2556,7 @@ def list_snapshots(
 def get_snapshot(snapshot_id: int, *, item_limit: int = 1000) -> dict[str, Any] | None:
     if item_limit <= 0:
         raise ValueError("item_limit must be positive")
-    conn = sqlite3.connect(DB_NAME)
+    conn = connect_database()
     conn.row_factory = sqlite3.Row
     snapshot = conn.execute(
         "SELECT * FROM restaurant_snapshots WHERE id = ?",
@@ -2590,7 +2610,7 @@ def compare_latest(
 
     from collectors.catalog import PLATFORM_CATALOG
 
-    conn = sqlite3.connect(DB_NAME)
+    conn = connect_database()
     conn.row_factory = sqlite3.Row
     try:
         states = _latest_location_menu_states(
@@ -2722,7 +2742,7 @@ def _database_identity_records(conn: sqlite3.Connection) -> list[sqlite3.Row]:
 def get_configured_locations() -> list[dict[str, str]]:
     from configurations import CONFIGURATION_CATALOG
 
-    conn = sqlite3.connect(DB_NAME)
+    conn = connect_database()
     conn.row_factory = sqlite3.Row
     try:
         locations: dict[tuple[str, str, str], dict[str, str]] = {}
@@ -2772,7 +2792,7 @@ def get_configured_restaurants(
     from handoff_urls import validated_handoff_url
 
     implemented = {platform.name.casefold() for platform in PLATFORM_CATALOG if platform.implemented}
-    conn = sqlite3.connect(DB_NAME)
+    conn = connect_database()
     conn.row_factory = sqlite3.Row
     try:
         restaurants: dict[tuple[str, str, str, str, str], dict[str, str | None]] = {}
@@ -2842,7 +2862,7 @@ def get_current_menu(
 ) -> list[dict[str, Any]]:
     if not 1 <= limit <= 100:
         raise ValueError("limit must be between 1 and 100")
-    conn = sqlite3.connect(DB_NAME)
+    conn = connect_database()
     conn.row_factory = sqlite3.Row
     try:
         conn.create_function(
@@ -2948,7 +2968,7 @@ def get_meta_summary() -> dict[str, Any]:
     platforms = sorted({row["platform"] for row in restaurant_platforms}, key=str.casefold)
 
     freshness_distribution = {category: 0 for category in ("fresh", "recent", "aging", "stale", "unknown")}
-    conn = sqlite3.connect(DB_NAME)
+    conn = connect_database()
     conn.row_factory = sqlite3.Row
     conn.create_function("cartly_location_matches", 2, _location_matches)
     try:
@@ -3071,7 +3091,7 @@ def compare_menus(
         raise ValueError("limit must be positive")
     from collectors.catalog import PLATFORM_CATALOG
 
-    conn = sqlite3.connect(DB_NAME)
+    conn = connect_database()
     conn.row_factory = sqlite3.Row
     platform_rows: list[dict[str, Any]] = []
     menus: dict[str, dict[str, tuple[str, float]]] = {}
@@ -3514,7 +3534,7 @@ def compare_basket(
     from collectors.catalog import PLATFORM_CATALOG
 
     platforms = [platform.name for platform in PLATFORM_CATALOG if platform.implemented]
-    conn = sqlite3.connect(DB_NAME)
+    conn = connect_database()
     conn.row_factory = sqlite3.Row
     try:
         menu_states = _latest_location_menu_states(
@@ -3910,7 +3930,7 @@ def compare_menu_parity(
     from collectors.catalog import PLATFORM_CATALOG
 
     platforms = [platform.name for platform in PLATFORM_CATALOG if platform.implemented]
-    conn = sqlite3.connect(DB_NAME)
+    conn = connect_database()
     conn.row_factory = sqlite3.Row
     try:
         states = _latest_location_menu_states(
@@ -4154,7 +4174,7 @@ def get_menu_price_history(
     if not target:
         return None
 
-    conn = sqlite3.connect(DB_NAME)
+    conn = connect_database()
     conn.row_factory = sqlite3.Row
     try:
         snapshots = conn.execute(
@@ -4405,7 +4425,7 @@ def get_menu_intelligence(
         unmatched_limit=limit,
     )
 
-    conn = sqlite3.connect(DB_NAME)
+    conn = connect_database()
     conn.row_factory = sqlite3.Row
     try:
         selected = _latest_location_menus(
@@ -4581,7 +4601,7 @@ def get_competitive_price(
     item: str,
 ) -> dict[str, Any]:
     """Position an exact normalized item price across comparable platforms."""
-    conn = sqlite3.connect(DB_NAME)
+    conn = connect_database()
     conn.row_factory = sqlite3.Row
     try:
         states = _latest_location_menu_states(
@@ -4679,7 +4699,7 @@ def get_price_history(
     if days <= 0 or limit <= 0:
         raise ValueError("days and limit must be positive")
     cutoff = (datetime.now() - timedelta(days=days)).isoformat()
-    conn = sqlite3.connect(DB_NAME)
+    conn = connect_database()
     conn.row_factory = sqlite3.Row
     conn.create_function("cartly_location_matches", 2, _location_matches)
 
@@ -4721,7 +4741,7 @@ def get_price_history(
 def get_analytics(*, limit: int = 500) -> dict[str, Any]:
     if limit <= 0:
         raise ValueError("limit must be positive")
-    conn = sqlite3.connect(DB_NAME)
+    conn = connect_database()
     conn.row_factory = sqlite3.Row
 
     totals = conn.execute(
@@ -4847,7 +4867,7 @@ def get_market_analysis(
     if days <= 0:
         raise ValueError("days must be positive")
 
-    conn = sqlite3.connect(DB_NAME)
+    conn = connect_database()
     conn.row_factory = sqlite3.Row
     try:
         cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
@@ -5126,7 +5146,7 @@ def get_price_gap_analysis(
         "platform_winner": None,
         "winner_status": "insufficient_data",
     }
-    conn = sqlite3.connect(DB_NAME)
+    conn = connect_database()
     conn.row_factory = sqlite3.Row
     try:
         canonical_restaurant = _canonical_restaurant(restaurant)
@@ -5446,7 +5466,7 @@ def get_restaurant_parity(
 ) -> dict[str, Any]:
     if limit <= 0:
         raise ValueError("limit must be positive")
-    conn = sqlite3.connect(DB_NAME)
+    conn = connect_database()
     conn.row_factory = sqlite3.Row
     conn.create_function("cartly_location_matches", 2, _location_matches)
     try:
@@ -5718,7 +5738,7 @@ def classify_duplicate_menu_records(records: list[dict[str, Any]]) -> dict[str, 
 
 
 def get_data_quality_report() -> dict[str, Any]:
-    conn = sqlite3.connect(DB_NAME)
+    conn = connect_database()
     conn.row_factory = sqlite3.Row
     issues: list[dict[str, Any]] = []
 
