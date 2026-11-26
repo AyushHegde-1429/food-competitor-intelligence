@@ -9,6 +9,7 @@ _next_data.json
 *.sqlite
 *.sqlite3
 *.csv
+!docs/validation/*.csv
 snapshots/
 exports/
 reports/*.json
