@@ -88,6 +88,7 @@ class MetaRestaurantResponse(BaseModel):
     location: str
     country: str
     city: str
+    handoff_url: str | None
 
 
 class MetaSummaryResponse(BaseModel):

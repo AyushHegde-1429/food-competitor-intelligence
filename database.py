@@ -2766,15 +2766,16 @@ def match_configured_locations(
 
 def get_configured_restaurants(
     *, location: str, country: str, city: str,
-) -> list[dict[str, str]]:
+) -> list[dict[str, str | None]]:
     from configurations import CONFIGURATION_CATALOG
     from collectors.catalog import PLATFORM_CATALOG
+    from handoff_urls import validated_handoff_url
 
     implemented = {platform.name.casefold() for platform in PLATFORM_CATALOG if platform.implemented}
     conn = sqlite3.connect(DB_NAME)
     conn.row_factory = sqlite3.Row
     try:
-        restaurants: dict[tuple[str, str, str, str, str], dict[str, str]] = {}
+        restaurants: dict[tuple[str, str, str, str, str], dict[str, str | None]] = {}
         for record in _database_identity_records(conn):
             if any(not str(record[key] or "").strip() for key in (
                 "platform", "country", "city", "restaurant", "location",
@@ -2805,6 +2806,7 @@ def get_configured_restaurants(
                     "location": configuration.location or "",
                     "country": configuration.country,
                     "city": configuration.city,
+                    "handoff_url": validated_handoff_url(configuration.url, configuration.platform),
                 })
         return sorted(
             restaurants.values(),

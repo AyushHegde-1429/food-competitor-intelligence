@@ -113,6 +113,64 @@ class FrontendApiTests(unittest.TestCase):
         self.assertEqual(summary["restaurant_count"], 2)
         self.assertEqual(summary["freshness_distribution"]["stale"], 3)
 
+    def test_restaurant_rows_include_validated_configured_handoff_urls(self):
+        self._save_menu(platform="Talabat", menu_items=[{
+            "name": "Burger", "price_aed": 10, "available": True,
+        }])
+        self._save_menu(platform="Noon Food", menu_items=[{
+            "name": "Burger", "price_aed": 10, "available": True,
+        }])
+        response = self.client.get("/meta/restaurants", params={
+            "location": "Dubai Silicon Oasis", "country": "UAE", "city": "Dubai",
+        })
+        self.assertEqual(response.status_code, 200)
+        rows = response.json()
+        expected_fields = {
+            "restaurant", "restaurant_id", "platform", "location", "country", "city",
+            "handoff_url",
+        }
+        self.assertTrue(all(set(row) == expected_fields for row in rows))
+        configured_urls = {
+            (config.platform, config.restaurant): config.url
+            for config in CONFIGURATION_CATALOG
+            if config.location == "Dubai Silicon Oasis" and config.restaurant == "McDonald's"
+        }
+        handoff_by_platform = {
+            row["platform"]: row["handoff_url"]
+            for row in rows if row["restaurant_id"] == "McDonald's"
+        }
+        self.assertEqual(handoff_by_platform, {
+            platform: configured_urls[(platform, "McDonald's")]
+            for platform in ("Talabat", "Noon Food")
+        })
+
+    def test_restaurant_rows_hide_invalid_configured_handoff_urls(self):
+        invalid_urls = (
+            "http://www.talabat.com/menu",
+            "https://example.com/menu",
+            None,
+            "not a URL",
+        )
+        for index, url in enumerate(invalid_urls):
+            restaurant = f"Metro Cafe {index}"
+            configuration = CollectionConfiguration(
+                platform="Talabat", country="UAE", city="Dubai", restaurant=restaurant,
+                location="Central", url=url, items=("Burger",),
+            )
+            with self.subTest(url=url), patch(
+                "configurations.CONFIGURATION_CATALOG",
+                CONFIGURATION_CATALOG + (configuration,),
+            ):
+                self._save_menu(
+                    restaurant=restaurant, location="Central",
+                    menu_items=[{"name": "Burger", "price_aed": 10, "available": True}],
+                )
+                response = self.client.get("/meta/restaurants", params={
+                    "location": "Central", "country": "UAE", "city": "Dubai",
+                })
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json()[0]["handoff_url"], None)
+
     def test_restaurant_resolution_errors_and_city_country_filters(self):
         self.assertEqual(self.client.get("/meta/restaurants").status_code, 422)
         self.assertEqual(self.client.get("/meta/restaurants", params={"location": "Unknown"}).status_code, 404)
