@@ -102,6 +102,7 @@ export type BasketTotalStatus = 'complete' | 'partial' | 'items_only' | null
 export type BasketConfidence = 'low' | 'medium' | 'high'
 export type BasketTrustLevel = 'LOW' | 'MEDIUM' | 'HIGH'
 export type BasketComparisonBasis = 'known_total' | 'item_subtotal' | null
+export type BasketDeliveryFeeStatus = 'address_dependent'
 export type BasketWinnerReason =
   | 'Equal basket cost'
   | 'Lower item subtotal'
@@ -112,6 +113,18 @@ export type BasketWinnerReason =
   | null
 export type UnknownCostComponent = 'delivery_fee' | 'service_fee' | 'discount' | 'tax'
 export type BasketScoreBand = 'excellent' | 'good' | 'fair' | 'low' | 'ineligible' | 'unavailable'
+
+export interface BasketServiceFeeBasis {
+  rule: string
+  rate: number
+  minimum: number
+  maximum: number
+  source: string
+  observed_on: string
+  verified: boolean
+  verification_status: 'unverified' | 'verified'
+  assumes_prepaid: boolean
+}
 
 export interface BasketItemRequest {
   name: string
@@ -165,7 +178,12 @@ export interface BasketPlatformResult {
   missing_items: BasketItemResult[]
   item_subtotal: number | null
   delivery_fee: number | null
+  delivery_fee_status: BasketDeliveryFeeStatus
   service_fee: number | null
+  service_fee_estimate: number | null
+  service_fee_basis: BasketServiceFeeBasis
+  cash_handling_fee: number | null
+  cash_handling_fee_note: string
   discount: number | null
   tax: number | null
   known_total: number | null

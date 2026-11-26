@@ -50,8 +50,8 @@
           "available": false
         }
       ],
-      "item_subtotal": 0.0,
-      "delivery_fee": 0.0,
+      "item_subtotal": 0,
+      "delivery_fee": 0,
       "service_fee": null,
       "discount": null,
       "tax": null,
@@ -64,9 +64,9 @@
       "score_band": "ineligible",
       "component_scores": {
         "price": null,
-        "completeness": 0.0,
-        "freshness": 0.0,
-        "rating": 92.0,
+        "completeness": 0,
+        "freshness": 0,
+        "rating": 92,
         "eta": null,
         "fee_transparency": 33.33333333333333
       },
@@ -81,17 +81,33 @@
       "confidence_reasons": [
         "requested_basket_incomplete",
         "snapshot_stale",
-        "unknown_major_fees:service_fee",
-        "unknown_cost_components:service_fee,discount,tax",
+        "unknown_major_fees:delivery_fee,service_fee",
+        "unknown_cost_components:delivery_fee,service_fee,discount,tax",
         "insufficient_real_checkout_validation_evidence"
       ],
       "unknown_cost_components": [
+        "delivery_fee",
         "service_fee",
         "discount",
         "tax"
       ],
       "checkout_validation_evidence_exists": false,
-      "checkout_validation_sample_count": 0
+      "checkout_validation_sample_count": 0,
+      "delivery_fee_status": "address_dependent",
+      "service_fee_estimate": 0.9,
+      "service_fee_basis": {
+        "rule": "5% of items subtotal before discounts, clamped to AED 0.90?4.50",
+        "rate": 0.05,
+        "minimum": 0.9,
+        "maximum": 4.5,
+        "source": "User observation supplied 2026-11-26",
+        "observed_on": "2026-11-26",
+        "verified": false,
+        "verification_status": "unverified",
+        "assumes_prepaid": true
+      },
+      "cash_handling_fee": null,
+      "cash_handling_fee_note": "No cash handling fee was reported; cash fees are excluded from totals."
     },
     {
       "platform": "Noon Food",
@@ -127,8 +143,8 @@
           "available": false
         }
       ],
-      "item_subtotal": 0.0,
-      "delivery_fee": 0.0,
+      "item_subtotal": 0,
+      "delivery_fee": 0,
       "service_fee": null,
       "discount": null,
       "tax": null,
@@ -141,10 +157,10 @@
       "score_band": "ineligible",
       "component_scores": {
         "price": null,
-        "completeness": 0.0,
-        "freshness": 0.0,
-        "rating": 86.0,
-        "eta": 50.0,
+        "completeness": 0,
+        "freshness": 0,
+        "rating": 86,
+        "eta": 50,
         "fee_transparency": 33.33333333333333
       },
       "score_reasons": [
@@ -159,17 +175,33 @@
       "confidence_reasons": [
         "requested_basket_incomplete",
         "snapshot_stale",
-        "unknown_major_fees:service_fee",
-        "unknown_cost_components:service_fee,discount,tax",
+        "unknown_major_fees:delivery_fee,service_fee",
+        "unknown_cost_components:delivery_fee,service_fee,discount,tax",
         "insufficient_real_checkout_validation_evidence"
       ],
       "unknown_cost_components": [
+        "delivery_fee",
         "service_fee",
         "discount",
         "tax"
       ],
       "checkout_validation_evidence_exists": false,
-      "checkout_validation_sample_count": 0
+      "checkout_validation_sample_count": 0,
+      "delivery_fee_status": "address_dependent",
+      "service_fee_estimate": 1.9,
+      "service_fee_basis": {
+        "rule": "5% of items subtotal before discounts, clamped to AED 1.90?4.90",
+        "rate": 0.05,
+        "minimum": 1.9,
+        "maximum": 4.9,
+        "source": "User observation supplied 2026-11-26",
+        "observed_on": "2026-11-26",
+        "verified": false,
+        "verification_status": "unverified",
+        "assumes_prepaid": true
+      },
+      "cash_handling_fee": 2,
+      "cash_handling_fee_note": "AED 2.00 applies only to cash payments and is excluded from totals and estimates."
     }
   ],
   "cheapest_platform": null,
@@ -192,8 +224,8 @@
       "insufficient_real_checkout_validation_evidence",
       "requested_basket_incomplete",
       "snapshot_stale",
-      "unknown_cost_components:service_fee,discount,tax",
-      "unknown_major_fees:service_fee",
+      "unknown_cost_components:delivery_fee,service_fee,discount,tax",
+      "unknown_major_fees:delivery_fee,service_fee",
       "one_or_more_platform_baskets_incomplete"
     ],
     "freshness_by_platform": {
@@ -202,11 +234,13 @@
     },
     "unknown_cost_components_by_platform": {
       "Talabat": [
+        "delivery_fee",
         "service_fee",
         "discount",
         "tax"
       ],
       "Noon Food": [
+        "delivery_fee",
         "service_fee",
         "discount",
         "tax"

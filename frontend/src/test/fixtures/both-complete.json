@@ -50,24 +50,24 @@
           "requested_name": "1 pc McPops",
           "matched_name": "1 pc McPops",
           "quantity": 1,
-          "unit_price": 5.0,
-          "line_total": 5.0,
+          "unit_price": 5,
+          "line_total": 5,
           "available": true
         },
         {
           "requested_name": "3 pcs Chicken Tenders",
           "matched_name": "3 pcs Chicken Tenders",
           "quantity": 1,
-          "unit_price": 16.0,
-          "line_total": 16.0,
+          "unit_price": 16,
+          "line_total": 16,
           "available": true
         },
         {
           "requested_name": "3 pcs Chicken Tenders Large Meal",
           "matched_name": "3 pcs Chicken Tenders Large Meal",
           "quantity": 1,
-          "unit_price": 31.0,
-          "line_total": 31.0,
+          "unit_price": 31,
+          "line_total": 31,
           "available": true
         }
       ],
@@ -76,45 +76,45 @@
           "requested_name": "1 pc McPops",
           "matched_name": "1 pc McPops",
           "quantity": 1,
-          "unit_price": 5.0,
-          "line_total": 5.0,
+          "unit_price": 5,
+          "line_total": 5,
           "available": true
         },
         {
           "requested_name": "3 pcs Chicken Tenders",
           "matched_name": "3 pcs Chicken Tenders",
           "quantity": 1,
-          "unit_price": 16.0,
-          "line_total": 16.0,
+          "unit_price": 16,
+          "line_total": 16,
           "available": true
         },
         {
           "requested_name": "3 pcs Chicken Tenders Large Meal",
           "matched_name": "3 pcs Chicken Tenders Large Meal",
           "quantity": 1,
-          "unit_price": 31.0,
-          "line_total": 31.0,
+          "unit_price": 31,
+          "line_total": 31,
           "available": true
         }
       ],
       "missing_items": [],
-      "item_subtotal": 52.0,
-      "delivery_fee": 0.0,
+      "item_subtotal": 52,
+      "delivery_fee": 0,
       "service_fee": null,
       "discount": null,
       "tax": null,
-      "known_total": 52.0,
+      "known_total": 52,
       "estimated_total": null,
-      "total_status": "partial",
+      "total_status": "items_only",
       "complete": true,
       "confidence": "low",
       "cartly_score": 70.9,
       "score_band": "good",
       "component_scores": {
-        "price": 100.0,
-        "completeness": 100.0,
-        "freshness": 0.0,
-        "rating": 92.0,
+        "price": 100,
+        "completeness": 100,
+        "freshness": 0,
+        "rating": 92,
         "eta": null,
         "fee_transparency": 33.33333333333333
       },
@@ -128,17 +128,33 @@
       "trust_confidence_level": "LOW",
       "confidence_reasons": [
         "snapshot_stale",
-        "unknown_major_fees:service_fee",
-        "unknown_cost_components:service_fee,discount,tax",
+        "unknown_major_fees:delivery_fee,service_fee",
+        "unknown_cost_components:delivery_fee,service_fee,discount,tax",
         "insufficient_real_checkout_validation_evidence"
       ],
       "unknown_cost_components": [
+        "delivery_fee",
         "service_fee",
         "discount",
         "tax"
       ],
       "checkout_validation_evidence_exists": false,
-      "checkout_validation_sample_count": 0
+      "checkout_validation_sample_count": 0,
+      "delivery_fee_status": "address_dependent",
+      "service_fee_estimate": 2.6,
+      "service_fee_basis": {
+        "rule": "5% of items subtotal before discounts, clamped to AED 0.90?4.50",
+        "rate": 0.05,
+        "minimum": 0.9,
+        "maximum": 4.5,
+        "source": "User observation supplied 2026-11-26",
+        "observed_on": "2026-11-26",
+        "verified": false,
+        "verification_status": "unverified",
+        "assumes_prepaid": true
+      },
+      "cash_handling_fee": null,
+      "cash_handling_fee_note": "No cash handling fee was reported; cash fees are excluded from totals."
     },
     {
       "platform": "Noon Food",
@@ -158,24 +174,24 @@
           "requested_name": "1 pc McPops",
           "matched_name": "1 Pc Mcpops",
           "quantity": 1,
-          "unit_price": 5.0,
-          "line_total": 5.0,
+          "unit_price": 5,
+          "line_total": 5,
           "available": true
         },
         {
           "requested_name": "3 pcs Chicken Tenders",
           "matched_name": "3 Pcs Chicken Tenders",
           "quantity": 1,
-          "unit_price": 16.0,
-          "line_total": 16.0,
+          "unit_price": 16,
+          "line_total": 16,
           "available": true
         },
         {
           "requested_name": "3 pcs Chicken Tenders Large Meal",
           "matched_name": "3 Pcs Chicken Tenders Large Meal",
           "quantity": 1,
-          "unit_price": 31.0,
-          "line_total": 31.0,
+          "unit_price": 31,
+          "line_total": 31,
           "available": true
         }
       ],
@@ -184,46 +200,46 @@
           "requested_name": "1 pc McPops",
           "matched_name": "1 Pc Mcpops",
           "quantity": 1,
-          "unit_price": 5.0,
-          "line_total": 5.0,
+          "unit_price": 5,
+          "line_total": 5,
           "available": true
         },
         {
           "requested_name": "3 pcs Chicken Tenders",
           "matched_name": "3 Pcs Chicken Tenders",
           "quantity": 1,
-          "unit_price": 16.0,
-          "line_total": 16.0,
+          "unit_price": 16,
+          "line_total": 16,
           "available": true
         },
         {
           "requested_name": "3 pcs Chicken Tenders Large Meal",
           "matched_name": "3 Pcs Chicken Tenders Large Meal",
           "quantity": 1,
-          "unit_price": 31.0,
-          "line_total": 31.0,
+          "unit_price": 31,
+          "line_total": 31,
           "available": true
         }
       ],
       "missing_items": [],
-      "item_subtotal": 52.0,
-      "delivery_fee": 0.0,
+      "item_subtotal": 52,
+      "delivery_fee": 0,
       "service_fee": null,
       "discount": null,
       "tax": null,
-      "known_total": 52.0,
+      "known_total": 52,
       "estimated_total": null,
-      "total_status": "partial",
+      "total_status": "items_only",
       "complete": true,
       "confidence": "low",
       "cartly_score": 75.3,
       "score_band": "good",
       "component_scores": {
-        "price": 100.0,
-        "completeness": 100.0,
-        "freshness": 0.0,
-        "rating": 86.0,
-        "eta": 50.0,
+        "price": 100,
+        "completeness": 100,
+        "freshness": 0,
+        "rating": 86,
+        "eta": 50,
         "fee_transparency": 33.33333333333333
       },
       "score_reasons": [
@@ -237,30 +253,46 @@
       "trust_confidence_level": "LOW",
       "confidence_reasons": [
         "snapshot_stale",
-        "unknown_major_fees:service_fee",
-        "unknown_cost_components:service_fee,discount,tax",
+        "unknown_major_fees:delivery_fee,service_fee",
+        "unknown_cost_components:delivery_fee,service_fee,discount,tax",
         "insufficient_real_checkout_validation_evidence"
       ],
       "unknown_cost_components": [
+        "delivery_fee",
         "service_fee",
         "discount",
         "tax"
       ],
       "checkout_validation_evidence_exists": false,
-      "checkout_validation_sample_count": 0
+      "checkout_validation_sample_count": 0,
+      "delivery_fee_status": "address_dependent",
+      "service_fee_estimate": 2.6,
+      "service_fee_basis": {
+        "rule": "5% of items subtotal before discounts, clamped to AED 1.90?4.90",
+        "rate": 0.05,
+        "minimum": 1.9,
+        "maximum": 4.9,
+        "source": "User observation supplied 2026-11-26",
+        "observed_on": "2026-11-26",
+        "verified": false,
+        "verification_status": "unverified",
+        "assumes_prepaid": true
+      },
+      "cash_handling_fee": 2,
+      "cash_handling_fee_note": "AED 2.00 applies only to cash payments and is excluded from totals and estimates."
     }
   ],
   "cheapest_platform": "Noon Food",
   "best_overall_platform": "Noon Food",
   "best_deal_platform": null,
-  "savings": 0.0,
+  "savings": 0,
   "comparison": {
     "cheapest_platform": "Noon Food",
     "best_overall_platform": "Noon Food",
     "best_deal_platform": null,
-    "savings": 0.0,
-    "savings_percentage": 0.0,
-    "comparison_basis": "known_total",
+    "savings": 0,
+    "savings_percentage": 0,
+    "comparison_basis": "item_subtotal",
     "winner_reason": "Equal basket cost",
     "winner_confidence": "low"
   },
@@ -269,8 +301,8 @@
     "confidence_reasons": [
       "insufficient_real_checkout_validation_evidence",
       "snapshot_stale",
-      "unknown_cost_components:service_fee,discount,tax",
-      "unknown_major_fees:service_fee"
+      "unknown_cost_components:delivery_fee,service_fee,discount,tax",
+      "unknown_major_fees:delivery_fee,service_fee"
     ],
     "freshness_by_platform": {
       "Talabat": "stale",
@@ -278,11 +310,13 @@
     },
     "unknown_cost_components_by_platform": {
       "Talabat": [
+        "delivery_fee",
         "service_fee",
         "discount",
         "tax"
       ],
       "Noon Food": [
+        "delivery_fee",
         "service_fee",
         "discount",
         "tax"

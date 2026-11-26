@@ -91,6 +91,13 @@ function costComponentLabel(component: UnknownCostComponent): string {
   }
 }
 
+function deliveryFeeLabel(status: BasketPlatformResult['delivery_fee_status']): string {
+  switch (status) {
+    case 'address_dependent': return 'Depends on your address'
+    default: return assertNever(status)
+  }
+}
+
 function comparisonBasisLabel(basis: BasketComparisonBasis): string {
   switch (basis) {
     case 'known_total': return 'Known total'
@@ -103,7 +110,7 @@ function comparisonBasisLabel(basis: BasketComparisonBasis): string {
 function winnerReasonLabel(reason: BasketWinnerReason): string {
   switch (reason) {
     case 'Equal basket cost': return 'Same price on both'
-    case 'Lower item subtotal': return 'Cheaper on items only'
+    case 'Lower item subtotal': return 'Cheaper on items. Delivery depends on your address.'
     case 'Lower cost after delivery fee': return 'Cheaper on known costs, fees not included'
     case 'Lower cost after discount': return 'Cheaper on known costs, fees not included'
     case 'Lower known basket cost': return 'Cheaper on known costs, fees not included'
@@ -125,15 +132,10 @@ function platformWinnerMessage(response: BasketComparisonResponse): string {
   }
   if (response.comparison.winner_reason === 'Equal basket cost') return 'Same price on both'
   if (response.comparison.comparison_basis === 'item_subtotal') {
-    return response.comparison.cheapest_platform
-      ? `Cheaper on items only: ${response.comparison.cheapest_platform}`
-      : 'Cheaper on items only'
+    return 'Cheaper on items. Delivery depends on your address.'
   }
   if (response.comparison.comparison_basis === 'known_total') {
-    const winner = response.comparison.cheapest_platform
-    const unknownFees = response.platforms.some((platform) => platform.unknown_cost_components.length > 0)
-    const wording = unknownFees ? 'Cheaper on known costs, fees not included' : 'Cheaper on known totals'
-    return winner ? `${wording}: ${winner}` : wording
+    return 'Cheaper on known costs. Delivery depends on your address.'
   }
   return winnerReasonLabel(response.comparison.winner_reason)
 }
@@ -184,19 +186,6 @@ async function copyText(text: string): Promise<void> {
   if (!copied) throw new Error('Clipboard copy was rejected')
 }
 
-function platformComparisonValue(
-  platform: BasketPlatformResult,
-  basis: BasketComparisonBasis,
-): { label: string; value: number | null } {
-  if (!platform.complete) return { label: 'Partial, not comparable', value: platform.item_subtotal }
-  switch (basis) {
-    case 'known_total': return { label: 'Known total', value: platform.known_total }
-    case 'item_subtotal': return { label: 'Items subtotal', value: platform.item_subtotal }
-    case null: return { label: 'Total unavailable', value: null }
-    default: return assertNever(basis)
-  }
-}
-
 function comparisonPayload(
   restaurant: string,
   country: string,
@@ -216,6 +205,7 @@ function PlatformCard({
   country,
   city,
   location,
+  showEstimatedSubtotal,
 }: {
   platform: BasketPlatformResult
   basis: BasketComparisonBasis
@@ -225,9 +215,9 @@ function PlatformCard({
   country: string
   city: string
   location: string
+  showEstimatedSubtotal: boolean
 }) {
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'error'>('idle')
-  const total = platformComparisonValue(platform, basis)
   const warning = platform.freshness_status === 'stale'
     || platform.freshness_status === 'aging'
     || platform.should_refresh
@@ -302,15 +292,35 @@ function PlatformCard({
       ) : null}
 
       <dl className="comparison-costs">
-        <div><dt>Items subtotal</dt><dd>{formatMoney(platform.item_subtotal)}</dd></div>
-        <div><dt>Delivery fee</dt><dd>{formatMoney(platform.delivery_fee)}</dd></div>
-        <div><dt>Service fee</dt><dd>{formatMoney(platform.service_fee)}</dd></div>
+        <div>
+          <dt>{platform.complete ? 'Items subtotal' : 'Partial, not comparable'}</dt>
+          <dd>{formatMoney(platform.item_subtotal)}</dd>
+        </div>
+        <div><dt>Delivery fee</dt><dd>{deliveryFeeLabel(platform.delivery_fee_status)}</dd></div>
+        <div>
+          <dt>Service fee</dt>
+          <dd>
+            {platform.service_fee_estimate === null
+              ? 'Not available'
+              : `Estimated AED ${platform.service_fee_estimate.toFixed(2)} (rule observed ${platform.service_fee_basis.observed_on}, unverified)`}
+          </dd>
+          {platform.cash_handling_fee !== null
+            ? <dd><small>{platform.cash_handling_fee_note}</small></dd>
+            : null}
+        </div>
         <div><dt>Discount</dt><dd>{formatMoney(platform.discount)}</dd></div>
         <div><dt>Tax</dt><dd>{formatMoney(platform.tax)}</dd></div>
       </dl>
-      <p className="comparison-total">
-        <strong>{total.label}</strong>: {formatMoney(total.value)}
-      </p>
+      {showEstimatedSubtotal
+        && platform.item_subtotal !== null
+        && platform.service_fee_estimate !== null
+        ? (
+          <p className="comparison-total">
+            <strong>Items + estimated service fee</strong>:
+            {' '}AED {(platform.item_subtotal + platform.service_fee_estimate).toFixed(2)}
+          </p>
+        )
+        : null}
 
       <details>
         <summary>Details</summary>
@@ -450,6 +460,13 @@ export function Compare() {
     .filter((value): value is string => value !== null)
     .sort((a, b) => new Date(b).getTime() - new Date(a).getTime())[0] ?? null
   const message = response ? platformWinnerMessage(response) : ''
+  const showEstimatedSubtotal = Boolean(
+    response
+    && response.platforms.length > 0
+    && response.platforms.every((platform) => (
+      platform.complete && platform.service_fee_estimate !== null
+    )),
+  )
 
   return (
     <main>
@@ -483,9 +500,9 @@ export function Compare() {
               <p>
                 Savings: {formatMoney(response.comparison.savings)}
                 {response.comparison.comparison_basis === 'known_total'
-                  ? ' on known costs only; unknown fees are not included.'
+                  ? ' on known costs only; delivery depends on your address.'
                   : response.comparison.comparison_basis === 'item_subtotal'
-                    ? ' on item prices only.'
+                    ? ' on item prices only; delivery depends on your address.'
                     : '.'}
               </p>
             ) : null}
@@ -505,6 +522,7 @@ export function Compare() {
                 country={selection.country}
                 city={selection.city}
                 location={selection.location}
+                showEstimatedSubtotal={showEstimatedSubtotal}
               />
             ))}
           </section>

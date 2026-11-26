@@ -14,6 +14,7 @@ import type {
   BasketItemRequest,
   BasketItemResult,
   BasketPlatformResult,
+  BasketServiceFeeBasis,
   BasketTrustSummary,
 } from './api/types'
 import { BasketProvider, useBasket } from './store/BasketContext'
@@ -83,6 +84,7 @@ function withUnavailablePlatform(): BasketComparisonResponse {
   unavailable.item_subtotal = null
   unavailable.delivery_fee = null
   unavailable.service_fee = null
+  unavailable.service_fee_estimate = null
   unavailable.discount = null
   unavailable.tax = null
   unavailable.known_total = null
@@ -171,12 +173,18 @@ const platformFields = [
   'platform', 'available', 'status', 'current_availability', 'latest_collection_status',
   'snapshot_id', 'snapshot_location', 'collected_at', 'age_minutes', 'freshness_status',
   'freshness_label', 'should_refresh', 'items', 'matched_items', 'missing_items',
-  'item_subtotal', 'delivery_fee', 'service_fee', 'discount', 'tax', 'known_total',
+  'item_subtotal', 'delivery_fee', 'delivery_fee_status', 'service_fee',
+  'service_fee_estimate', 'service_fee_basis', 'cash_handling_fee',
+  'cash_handling_fee_note', 'discount', 'tax', 'known_total',
   'estimated_total', 'total_status', 'complete', 'confidence', 'cartly_score', 'score_band',
   'component_scores', 'score_reasons', 'score_confidence', 'trust_confidence_level',
   'confidence_reasons', 'unknown_cost_components', 'checkout_validation_evidence_exists',
   'checkout_validation_sample_count',
 ] as const satisfies readonly (keyof BasketPlatformResult)[]
+const serviceFeeBasisFields = [
+  'rule', 'rate', 'minimum', 'maximum', 'source', 'observed_on', 'verified',
+  'verification_status', 'assumes_prepaid',
+] as const satisfies readonly (keyof BasketServiceFeeBasis)[]
 const componentScoreFields = [
   'price', 'completeness', 'freshness', 'rating', 'eta', 'fee_transparency',
 ] as const satisfies readonly (keyof BasketComponentScores)[]
@@ -193,6 +201,7 @@ const requestItemKeysCoverType: CoversKeys<BasketItemRequest, typeof requestItem
 const itemResultKeysCoverType: CoversKeys<BasketItemResult, typeof itemResultFields> = true
 const comparisonKeysCoverType: CoversKeys<BasketComparisonSummary, typeof comparisonFields> = true
 const platformKeysCoverType: CoversKeys<BasketPlatformResult, typeof platformFields> = true
+const serviceFeeBasisKeysCoverType: CoversKeys<BasketServiceFeeBasis, typeof serviceFeeBasisFields> = true
 const componentScoreKeysCoverType: CoversKeys<BasketComponentScores, typeof componentScoreFields> = true
 const trustKeysCoverType: CoversKeys<BasketTrustSummary, typeof trustFields> = true
 
@@ -208,6 +217,7 @@ function expectFixtureFields(response: BasketComparisonResponse) {
   }
   for (const platform of response.platforms) {
     expectExactFields(platform, platformFields)
+    expectExactFields(platform.service_fee_basis, serviceFeeBasisFields)
     expectExactFields(platform.component_scores, componentScoreFields)
     for (const item of [...platform.items, ...platform.matched_items, ...platform.missing_items]) {
       expectExactFields(item, itemResultFields)
@@ -282,9 +292,10 @@ describe('comparison results', () => {
       itemResultKeysCoverType,
       comparisonKeysCoverType,
       platformKeysCoverType,
+      serviceFeeBasisKeysCoverType,
       componentScoreKeysCoverType,
       trustKeysCoverType,
-    ]).toEqual([true, true, true, true, true, true, true])
+    ]).toEqual([true, true, true, true, true, true, true, true])
     expectFixtureFields(fixture)
   })
 
@@ -302,9 +313,8 @@ describe('comparison results', () => {
     })
     expect(mockApiPost.mock.calls[0][2]).toHaveProperty('signal')
     expect(screen.getAllByText('Your full basket is available')).toHaveLength(2)
-    expect(screen.getByText('Savings: AED 0.00 on known costs only; unknown fees are not included.')).toBeInTheDocument()
+    expect(screen.getByText('Savings: AED 0.00 on item prices only; delivery depends on your address.')).toBeInTheDocument()
     expect(screen.queryByText('Lowest comparable cost')).not.toBeInTheDocument()
-    expect(screen.getAllByText('AED 0.00')).toHaveLength(2)
     expect(screen.getByText(/Estimated from menu data collected/)).toHaveTextContent(
       'Final prices are confirmed on the platform at checkout.',
     )
@@ -319,6 +329,7 @@ describe('comparison results', () => {
     expect(screen.getByText('Partial, not comparable').parentElement).toHaveTextContent('AED 52.00')
     expect(screen.getByRole('article', { name: 'Talabat comparison' })).toHaveClass('incomplete')
     expect(screen.getByRole('article', { name: 'Talabat comparison' })).not.toHaveTextContent('Lowest comparable cost')
+    expect(screen.queryByText(/Items \+ estimated service fee/)).not.toBeInTheDocument()
   })
 
   it('shows no complete-platform winner when every platform is incomplete', async () => {
@@ -340,8 +351,8 @@ describe('comparison results', () => {
     mockApiPost.mockResolvedValue(realCompleteFixture)
     renderCompare()
     await screen.findByText('Same price on both')
-    expect(screen.getAllByText('Not available').length).toBeGreaterThanOrEqual(6)
-    expect(screen.getAllByText('Unknown cost components: Service fee, Discount, Tax')).toHaveLength(2)
+    expect(screen.getAllByText('Not available').length).toBeGreaterThanOrEqual(4)
+    expect(screen.getAllByText('Unknown cost components: Delivery fee, Service fee, Discount, Tax')).toHaveLength(2)
   })
 
   it('labels an items-only comparison without presenting it as a full total', async () => {
@@ -355,9 +366,24 @@ describe('comparison results', () => {
     response.cheapest_platform = 'Talabat'
     mockApiPost.mockResolvedValue(response)
     renderCompare()
-    expect(await screen.findByText('Cheaper on items only: Talabat')).toBeInTheDocument()
+    expect(await screen.findByText('Cheaper on items. Delivery depends on your address.')).toBeInTheDocument()
     expect(screen.getAllByText('Items subtotal').length).toBeGreaterThan(0)
     expect(screen.queryByText(/Estimated total/i)).not.toBeInTheDocument()
+  })
+
+  it('labels address-dependent delivery and unverified service estimates without a final total', async () => {
+    mockApiPost.mockResolvedValue(realCompleteFixture)
+    renderCompare()
+    await screen.findByText('Same price on both')
+    expect(screen.getAllByText('Depends on your address')).toHaveLength(2)
+    expect(screen.getAllByText('Estimated AED 2.60 (rule observed 2026-11-26, unverified)')).toHaveLength(2)
+    expect(screen.getByText(
+      'AED 2.00 applies only to cash payments and is excluded from totals and estimates.',
+    )).toBeInTheDocument()
+    const estimatedLines = screen.getAllByText('Items + estimated service fee')
+    expect(estimatedLines).toHaveLength(2)
+    estimatedLines.forEach((line) => expect(line.parentElement).toHaveTextContent('AED 54.60'))
+    expect(screen.queryByText(/Known total|Estimated total/i)).not.toBeInTheDocument()
   })
 
   it('warns when snapshots are stale or need refreshing and explains validation evidence', async () => {
