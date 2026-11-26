@@ -6,16 +6,21 @@ import App from './App.tsx'
 import Restaurants from './Restaurants.tsx'
 import Menu from './Menu.tsx'
 import { SelectionProvider } from './store/SelectionContext'
+import { BasketProvider } from './store/BasketContext'
+import { BasketPanel } from './store/BasketPanel'
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <BrowserRouter>
       <SelectionProvider>
-        <Routes>
-          <Route path="/" element={<App />} />
-          <Route path="/restaurants" element={<Restaurants />} />
-          <Route path="/menu" element={<Menu />} />
-        </Routes>
+        <BasketProvider>
+          <Routes>
+            <Route path="/" element={<App />} />
+            <Route path="/restaurants" element={<Restaurants />} />
+            <Route path="/menu" element={<Menu />} />
+          </Routes>
+          <BasketPanel />
+        </BasketProvider>
       </SelectionProvider>
     </BrowserRouter>
   </StrictMode>,

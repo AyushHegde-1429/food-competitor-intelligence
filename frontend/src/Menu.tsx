@@ -3,7 +3,15 @@ import { Link, useSearchParams } from 'react-router-dom'
 import { apiGet, ApiError } from './api/client'
 import type { MenuPlatformStatus, MenuResponse } from './api/types'
 import { useSelection } from './store/SelectionContext'
+import { normalizeBasketName, useBasket } from './store/BasketContext'
 import { relativeTime } from './utils'
+
+export function addDisabledReason(item: MenuResponse['platforms'][number]['items'][number]): string | null {
+  const reasons: string[] = []
+  if (item.price === null || item.price_status === 'unknown') reasons.push('Price unavailable')
+  if (item.available === false) reasons.push('Unavailable')
+  return reasons.length > 0 ? reasons.join('. ') : null
+}
 
 export function menuStatusMessage(status: MenuPlatformStatus): string {
   switch (status) {
@@ -40,6 +48,7 @@ function Menu() {
   const [error, setError] = useState<string | null>(null)
   const [retryCount, setRetryCount] = useState(0)
   const { selectLocation, selectRestaurant } = useSelection()
+  const { addItem, items: basketItems } = useBasket()
 
   useEffect(() => {
     selectLocation({ country, city, location })
@@ -165,18 +174,34 @@ function Menu() {
               ) : null}
 
               <ul className="menu-items">
-                {platform.items.map((item, index) => (
-                  <li key={`${item.name}-${item.platform_item_id ?? index}`}>
-                    <strong>{item.name}</strong>
-                    {item.category ? <span className="category">{item.category}</span> : null}
-                    <span>
-                      {item.price === null || item.price_status === 'unknown'
-                        ? 'Price unavailable'
-                        : `AED ${item.price.toFixed(2)}`}
-                    </span>
-                    {item.available === false ? <span className="unavailable">Unavailable</span> : null}
-                  </li>
-                ))}
+                {platform.items.map((item, index) => {
+                  const disabledReason = addDisabledReason(item)
+                  const basketItem = basketItems.find((entry) => normalizeBasketName(entry.name) === normalizeBasketName(item.name))
+                  return (
+                    <li key={`${item.name}-${item.platform_item_id ?? index}`}>
+                      <strong>{item.name}</strong>
+                      {item.category ? <span className="category">{item.category}</span> : null}
+                      <span>
+                        {item.price === null || item.price_status === 'unknown'
+                          ? 'Price unavailable'
+                          : `AED ${item.price.toFixed(2)}`}
+                      </span>
+                      {item.available === false ? <span className="unavailable">Unavailable</span> : null}
+                      <button
+                        type="button"
+                        aria-label={`Add ${item.name} to basket`}
+                        disabled={disabledReason !== null}
+                        onClick={() => addItem(item.name)}
+                      >
+                        Add
+                      </button>
+                      {disabledReason ? (
+                        <span className="add-disabled-reason">Cannot add: {disabledReason}</span>
+                      ) : null}
+                      {basketItem ? <span>In basket: {basketItem.quantity}</span> : null}
+                    </li>
+                  )
+                })}
               </ul>
             </article>
           ))}

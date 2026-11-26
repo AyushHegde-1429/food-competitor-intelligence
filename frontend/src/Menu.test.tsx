@@ -1,8 +1,9 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import Menu, { menuStatusMessage, menuPageStatusMessage } from './Menu'
+import Menu, { addDisabledReason, menuStatusMessage, menuPageStatusMessage } from './Menu'
 import { SelectionProvider } from './store/SelectionContext'
+import { BasketProvider } from './store/BasketContext'
 
 vi.mock('./api/client', () => ({
   apiGet: vi.fn(),
@@ -21,7 +22,13 @@ const mockApiGet = vi.mocked(apiGet)
 const path = '/menu?country=UAE&city=Dubai&location=Dubai%20Silicon%20Oasis&restaurant_id=McDonald%27s'
 
 function renderMenu(initial = path) {
-  return render(<MemoryRouter initialEntries={[initial]}><SelectionProvider><Menu /></SelectionProvider></MemoryRouter>)
+  return render(
+    <MemoryRouter initialEntries={[initial]}>
+      <SelectionProvider>
+        <BasketProvider><Menu /></BasketProvider>
+      </SelectionProvider>
+    </MemoryRouter>,
+  )
 }
 
 function platform(status: any, overrides: any = {}) {
@@ -34,7 +41,10 @@ function platform(status: any, overrides: any = {}) {
   }
 }
 
-afterEach(() => vi.useRealTimers())
+afterEach(() => {
+  vi.useRealTimers()
+  vi.clearAllMocks()
+})
 
 describe('menu status messages', () => {
   it('covers every platform status', () => {
@@ -56,6 +66,59 @@ describe('menu status messages', () => {
 })
 
 describe('Menu screen', () => {
+  it('disables adding items with unavailable prices and unavailable items', () => {
+    const item = {
+      name: 'Unknown',
+      price: null,
+      price_status: 'unknown' as const,
+      available: null,
+      category: null,
+      platform_item_id: null,
+      platform: 'Talabat',
+      restaurant: "McDonald's",
+      location: 'Dubai Silicon Oasis',
+      checked_at: null,
+      status: 'available' as const,
+      freshness_status: null,
+      freshness_label: null,
+    }
+    expect(addDisabledReason(item)).toBe('Price unavailable')
+    expect(addDisabledReason({ ...item, price: 2, price_status: 'valid', available: false }))
+      .toBe('Unavailable')
+  })
+
+  it('adds available menu items to the basket', async () => {
+    mockApiGet.mockResolvedValue({
+      restaurant: "McDonald's", restaurant_id: "McDonald's", location: 'Dubai Silicon Oasis',
+      country: 'UAE', city: 'Dubai', q: null, limit: 50, limit_scope: 'per_platform',
+      platforms: [platform('available', { items: [{
+        name: 'Burger', price: 12, price_status: 'valid', available: true, category: 'Meals',
+        platform_item_id: 'burger', platform: 'Talabat', restaurant: "McDonald's",
+        location: 'Dubai Silicon Oasis', checked_at: null, status: 'available',
+        freshness_status: null, freshness_label: null,
+      }] })],
+    } as never)
+    renderMenu()
+    fireEvent.click(await screen.findByRole('button', { name: 'Add Burger to basket' }))
+    expect(await screen.findByText('In basket: 1')).toBeInTheDocument()
+  })
+
+  it('disables unavailable menu additions with a visible reason', async () => {
+    mockApiGet.mockResolvedValue({
+      restaurant: "McDonald's", restaurant_id: "McDonald's", location: 'Dubai Silicon Oasis',
+      country: 'UAE', city: 'Dubai', q: null, limit: 50, limit_scope: 'per_platform',
+      platforms: [platform('available', { items: [{
+        name: 'Mystery', price: null, price_status: 'unknown', available: false, category: null,
+        platform_item_id: null, platform: 'Talabat', restaurant: "McDonald's",
+        location: 'Dubai Silicon Oasis', checked_at: null, status: 'available',
+        freshness_status: null, freshness_label: null,
+      }] })],
+    } as never)
+    renderMenu()
+    expect(await screen.findByRole('button', { name: 'Add Mystery to basket' })).toBeDisabled()
+    expect(screen.getByText('Cannot add: Price unavailable. Unavailable')).toBeInTheDocument()
+  })
+
   it('shows null prices and unavailable items', async () => {
     mockApiGet.mockResolvedValue({
       restaurant: "McDonald's", restaurant_id: "McDonald's", location: 'Dubai Silicon Oasis',
@@ -112,11 +175,12 @@ describe('Menu screen', () => {
     await screen.findByRole('heading', { name: 'Menu' })
     await waitFor(() => expect(mockApiGet.mock.calls.length).toBeGreaterThanOrEqual(1))
     const callsAfterInitial = mockApiGet.mock.calls.length
+    vi.useFakeTimers()
     fireEvent.change(screen.getByPlaceholderText('Search by item name'), { target: { value: 'Burger' } })
-    await new Promise((resolve) => window.setTimeout(resolve, 299))
+    await act(async () => { await vi.advanceTimersByTimeAsync(299) })
     expect(mockApiGet.mock.calls.length).toBe(callsAfterInitial)
-    await new Promise((resolve) => window.setTimeout(resolve, 20))
-    await waitFor(() => expect(mockApiGet.mock.calls.length).toBe(callsAfterInitial + 1))
+    await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+    expect(mockApiGet.mock.calls.length).toBe(callsAfterInitial + 1)
   })
 
   it('restores URL params and caps limit at 100', async () => {
