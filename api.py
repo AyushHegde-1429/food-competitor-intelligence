@@ -276,6 +276,18 @@ class BasketComparisonSummary(BaseModel):
     winner_confidence: str
 
 
+class BasketServiceFeeBasis(BaseModel):
+    rule: str
+    rate: float
+    minimum: float
+    maximum: float
+    source: str
+    observed_on: str
+    verified: bool
+    verification_status: Literal["unverified", "verified"]
+    assumes_prepaid: bool
+
+
 class BasketPlatformResult(BaseModel):
     platform: str
     available: bool
@@ -294,7 +306,12 @@ class BasketPlatformResult(BaseModel):
     missing_items: list[BasketItemResult]
     item_subtotal: float | None
     delivery_fee: float | None
+    delivery_fee_status: Literal["address_dependent"]
     service_fee: float | None
+    service_fee_estimate: float | None
+    service_fee_basis: BasketServiceFeeBasis
+    cash_handling_fee: float | None
+    cash_handling_fee_note: str
     discount: float | None
     tax: float | None
     known_total: float | None
@@ -1453,10 +1470,11 @@ def menu_intelligence(
     description=(
         "Compares an exact requested basket against each platform's latest full menu "
         "at the requested location. item_subtotal includes matched requested items only. "
-        "NULL fees, discounts, and taxes remain unknown, never zero. known_total adds "
-        "only stored non-NULL components; estimated_total is NULL because no estimation "
-        "basis exists. Incomplete baskets cannot win. Winners use the same available "
-        "cost components across complete platforms; no fees or taxes are estimated. "
+        "Delivery fees are address-dependent and are excluded from known_total. The "
+        "service_fee_estimate is an explicitly unverified prepaid estimate and is excluded "
+        "from known_total; cash handling fees are also excluded. NULL discounts and taxes "
+        "remain unknown, never zero. estimated_total is NULL. Incomplete baskets cannot win. "
+        "Winners use the same observed non-delivery cost components across complete platforms. "
         "Freshness bands are fresh (<15 min), recent (<60 min), aging (up to 24 hr), "
         "and stale (>24 hr). should_refresh becomes true at the configurable 24-hour "
         "default threshold or when collection time is unavailable; it does not run a "
@@ -1473,7 +1491,8 @@ def menu_intelligence(
 def compare_cart(request: BasketComparisonRequest) -> BasketComparisonResponse:
     """Return basket item subtotals and known costs, not final checkout totals.
 
-    Missing items make a platform partial. Unknown fees and taxes remain NULL.
+    Missing items make a platform partial. Delivery is address-dependent;
+    estimated service and cash fees are not included in known_total.
     Only complete baskets compete, and savings requires at least two comparable
     complete baskets.
     """

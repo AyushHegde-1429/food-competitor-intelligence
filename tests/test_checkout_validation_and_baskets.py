@@ -138,9 +138,10 @@ class CheckoutValidationAndBasketTests(unittest.TestCase):
             "location": self.location, "items": [{"name": "Burger", "quantity": 1}],
         }
         fresh = database.compare_basket(**request)
-        self.assertEqual(fresh["trust"]["confidence_level"], "MEDIUM")
+        self.assertEqual(fresh["trust"]["confidence_level"], "LOW")
         self.assertTrue(fresh["trust"]["checkout_validation_evidence_exists"])
         self.assertIn("tax", fresh["trust"]["unknown_cost_components_by_platform"]["Talabat"])
+        self.assertIn("delivery_fee", fresh["trust"]["unknown_cost_components_by_platform"]["Talabat"])
 
         stale_time = (self.now - timedelta(days=2)).isoformat()
         conn = database.sqlite3.connect(database.DB_NAME)
@@ -473,6 +474,36 @@ class CheckoutValidationAndBasketTests(unittest.TestCase):
                 "cheapest_platform_changed",
                 {item["type"] for item in changed.json()["changes_detected"]},
             )
+
+    def test_cart_compare_estimates_service_fee_and_excludes_delivery_and_cash_fees(self):
+        self._seed_two_platforms()
+        with TestClient(api.app, headers={"X-Admin-Token": "test-admin-token"}) as client:
+            response = client.post("/cart/compare", json={
+                "restaurant": self.restaurant, "country": self.country, "city": self.city,
+                "location": self.location, "items": [{"name": "Burger", "quantity": 1}],
+            })
+        self.assertEqual(response.status_code, 200, response.text)
+        platforms = {row["platform"]: row for row in response.json()["platforms"]}
+        talabat = platforms["Talabat"]
+        noon = platforms["Noon Food"]
+        for result in (talabat, noon):
+            self.assertEqual(result["delivery_fee_status"], "address_dependent")
+            self.assertEqual(result["delivery_fee"], 5.0)
+            self.assertIn("delivery_fee", result["unknown_cost_components"])
+            self.assertEqual(
+                result["known_total"],
+                result["item_subtotal"] + result["service_fee"] - result["discount"],
+            )
+            self.assertEqual(result["service_fee_basis"]["observed_on"], "2026-11-26")
+            self.assertEqual(result["service_fee_basis"]["verification_status"], "unverified")
+            self.assertTrue(result["service_fee_basis"]["assumes_prepaid"])
+        self.assertEqual(talabat["service_fee_estimate"], 0.90)
+        self.assertEqual(noon["service_fee_estimate"], 1.90)
+        self.assertIsNone(talabat["cash_handling_fee"])
+        self.assertEqual(noon["cash_handling_fee"], 2.0)
+        self.assertIn("cash payments", noon["cash_handling_fee_note"])
+        self.assertNotEqual(talabat["known_total"], talabat["item_subtotal"] + talabat["service_fee_estimate"])
+        self.assertNotEqual(noon["known_total"], noon["item_subtotal"] + noon["service_fee_estimate"])
 
 
 if __name__ == "__main__":

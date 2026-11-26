@@ -3532,6 +3532,7 @@ def compare_basket(
     items: list[dict[str, Any]],
 ) -> dict[str, Any]:
     from collectors.catalog import PLATFORM_CATALOG
+    from fee_rules import cash_handling_fee, estimate_service_fee, service_fee_basis
 
     platforms = [platform.name for platform in PLATFORM_CATALOG if platform.implemented]
     conn = connect_database()
@@ -3599,7 +3600,7 @@ def compare_basket(
             discount = _known_amount(selected_snapshot["discount_aed"]) if available else None
             tax = None
             cost_values = {
-                "delivery_fee": delivery_fee,
+                "delivery_fee": None,
                 "service_fee": service_fee,
                 "discount": discount,
                 "tax": tax,
@@ -3608,7 +3609,7 @@ def compare_basket(
             known_total = None
             if available and matched_items:
                 known_total = subtotal
-                known_total += delivery_fee or Decimal("0")
+                known_total += cost_values["delivery_fee"] or Decimal("0")
                 known_total += service_fee or Decimal("0")
                 known_total += tax or Decimal("0")
                 known_total -= discount or Decimal("0")
@@ -3644,6 +3645,11 @@ def compare_basket(
                 freshness_status=freshness["freshness_status"] or "stale",
             )
             unknown_cost_components = [name for name, value in cost_values.items() if value is None]
+            estimated_service_fee = estimate_service_fee(
+                platform,
+                subtotal if available else None,
+            )
+            platform_cash_fee, cash_fee_note = cash_handling_fee(platform)
             validation_sample_count = _count_real_checkout_validations(
                 conn, restaurant=restaurant, country=country, city=city,
                 location=location, platform=platform,
@@ -3688,7 +3694,12 @@ def compare_basket(
                 "missing_items": missing_items,
                 "item_subtotal": float(subtotal) if available else None,
                 "delivery_fee": float(delivery_fee) if delivery_fee is not None else None,
+                "delivery_fee_status": "address_dependent",
                 "service_fee": float(service_fee) if service_fee is not None else None,
+                "service_fee_estimate": estimated_service_fee,
+                "service_fee_basis": service_fee_basis(platform),
+                "cash_handling_fee": platform_cash_fee,
+                "cash_handling_fee_note": cash_fee_note,
                 "discount": float(discount) if discount is not None else None,
                 "tax": None,
                 "known_total": float(known_total) if known_total is not None else None,
