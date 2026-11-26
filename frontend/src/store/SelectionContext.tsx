@@ -5,6 +5,7 @@ export interface Selection {
   city: string
   location: string
   restaurantId: string
+  handoffUrls: Record<string, string | null>
 }
 
 export type LocationSelection = Pick<Selection, 'country' | 'city' | 'location'>
@@ -12,11 +13,17 @@ export type LocationSelection = Pick<Selection, 'country' | 'city' | 'location'>
 interface SelectionContextValue {
   selection: Selection
   selectLocation: (selection: LocationSelection) => void
-  selectRestaurant: (restaurantId: string) => void
+  selectRestaurant: (restaurantId: string, handoffUrls?: Record<string, string | null>) => void
   resetSelection: () => void
 }
 
-const emptySelection: Selection = { country: '', city: '', location: '', restaurantId: '' }
+const emptySelection: Selection = {
+  country: '',
+  city: '',
+  location: '',
+  restaurantId: '',
+  handoffUrls: {},
+}
 
 const SelectionContext = createContext<SelectionContextValue | undefined>(undefined)
 
@@ -32,11 +39,26 @@ export function SelectionProvider({ children }: { children: ReactNode }) {
         && current.location === nextSelection.location
           ? current.restaurantId
           : '',
+      handoffUrls:
+        current.country === nextSelection.country
+        && current.city === nextSelection.city
+        && current.location === nextSelection.location
+          ? current.handoffUrls
+          : {},
     }))
   }, [])
 
-  const selectRestaurant = useCallback((restaurantId: string) => {
-    setSelection((current) => ({ ...current, restaurantId }))
+  const selectRestaurant = useCallback((
+    restaurantId: string,
+    handoffUrls?: Record<string, string | null>,
+  ) => {
+    setSelection((current) => ({
+      ...current,
+      restaurantId,
+      handoffUrls: handoffUrls
+        ? { ...handoffUrls }
+        : current.restaurantId === restaurantId ? current.handoffUrls : {},
+    }))
   }, [])
 
   const resetSelection = useCallback(() => {

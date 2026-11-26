@@ -105,7 +105,12 @@ function Restaurants() {
                   type="button"
                   aria-pressed={selected}
                   onClick={() => {
-                    selectRestaurant(group.restaurant_id)
+                    const handoffUrls = Object.fromEntries(
+                      rows
+                        .filter((row) => row.restaurant_id === group.restaurant_id)
+                        .map((row) => [row.platform, row.handoff_url]),
+                    )
+                    selectRestaurant(group.restaurant_id, handoffUrls)
                     const params = new URLSearchParams({
                       country,
                       city,

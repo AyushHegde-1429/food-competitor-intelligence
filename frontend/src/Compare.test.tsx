@@ -27,6 +27,12 @@ vi.mock('./api/client', () => ({
 }))
 
 const mockApiPost = vi.mocked(apiPost)
+const defaultHandoffUrls = {
+  Talabat: 'https://www.talabat.com/uae/restaurant/example',
+  'Noon Food': 'https://food.noon.com/uae-en/outlet/EXAMPLE/',
+}
+const originalClipboardDescriptor = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+const originalExecCommandDescriptor = Object.getOwnPropertyDescriptor(document, 'execCommand')
 const collectedAt = '2026-10-06T17:15:48.732744'
 const sharedItems: BasketItemRequest[] = [
   { name: '1 pc McPops', quantity: 1 },
@@ -209,7 +215,13 @@ function withExtraItem(response: BasketComparisonResponse): BasketComparisonResp
   return next
 }
 
-function CompareHarness({ initialItems = sharedItems }: { initialItems?: BasketItemRequest[] }) {
+function CompareHarness({
+  initialItems = sharedItems,
+  handoffUrls = defaultHandoffUrls,
+}: {
+  initialItems?: BasketItemRequest[]
+  handoffUrls?: Record<string, string | null>
+}) {
   const { selection, selectLocation, selectRestaurant } = useSelection()
   const { addItem, items } = useBasket()
   const seeded = useRef(false)
@@ -219,8 +231,8 @@ function CompareHarness({ initialItems = sharedItems }: { initialItems?: BasketI
   }, [selectLocation])
 
   useEffect(() => {
-    if (selection.location && !selection.restaurantId) selectRestaurant("McDonald's")
-  }, [selection.location, selection.restaurantId, selectRestaurant])
+    if (selection.location && !selection.restaurantId) selectRestaurant("McDonald's", handoffUrls)
+  }, [selection.location, selection.restaurantId, selectRestaurant, handoffUrls])
 
   useEffect(() => {
     if (!selection.restaurantId || seeded.current) return
@@ -239,17 +251,40 @@ function CompareHarness({ initialItems = sharedItems }: { initialItems?: BasketI
   )
 }
 
-function renderCompare(initialItems?: BasketItemRequest[]) {
+function renderCompare(
+  initialItems?: BasketItemRequest[],
+  handoffUrls: Record<string, string | null> = defaultHandoffUrls,
+) {
   return render(
     <MemoryRouter>
       <SelectionProvider>
-        <BasketProvider><CompareHarness initialItems={initialItems} /></BasketProvider>
+        <BasketProvider><CompareHarness initialItems={initialItems} handoffUrls={handoffUrls} /></BasketProvider>
       </SelectionProvider>
     </MemoryRouter>,
   )
 }
 
-afterEach(() => vi.clearAllMocks())
+afterEach(() => {
+  vi.clearAllMocks()
+  if (originalClipboardDescriptor) {
+    Object.defineProperty(navigator, 'clipboard', originalClipboardDescriptor)
+  } else {
+    Reflect.deleteProperty(navigator, 'clipboard')
+  }
+  if (originalExecCommandDescriptor) {
+    Object.defineProperty(document, 'execCommand', originalExecCommandDescriptor)
+  } else {
+    Reflect.deleteProperty(document, 'execCommand')
+  }
+})
+
+function mockClipboard(writeText = vi.fn().mockResolvedValue(undefined)) {
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: { writeText },
+  })
+  return writeText
+}
 
 describe('comparison errors', () => {
   it('maps HTTP and network errors to clear messages', () => {
@@ -299,6 +334,8 @@ describe('comparison results', () => {
     expect(mockApiPost.mock.calls[0][2]).toHaveProperty('signal')
     expect(screen.getAllByText('Your full basket is available')).toHaveLength(2)
     expect(screen.getByText('Savings: AED 0.00 on known costs only; unknown fees are not included.')).toBeInTheDocument()
+    expect(screen.queryByText('Lowest comparable cost')).not.toBeInTheDocument()
+    expect(screen.getAllByText('AED 0.00')).toHaveLength(2)
     expect(screen.getByText(/Estimated from menu data collected/)).toHaveTextContent(
       'Final prices are confirmed on the platform at checkout.',
     )
@@ -367,7 +404,80 @@ describe('comparison results', () => {
     mockApiPost.mockResolvedValue(realCompleteFixture)
     renderCompare()
     expect(await screen.findAllByText('Prices may be outdated or need refreshing.')).toHaveLength(2)
+    expect(screen.getAllByText(/^Prices were checked .* ago\. Confirm them on (Talabat|Noon Food)\.$/)).toHaveLength(2)
     expect(screen.getAllByText('Not yet checked against a real checkout.')).toHaveLength(2)
+  })
+
+  it('renders safe direct handoff links for each platform', async () => {
+    mockApiPost.mockResolvedValue(realCompleteFixture)
+    renderCompare()
+    await screen.findByText('Same price on both')
+    for (const [platform, url] of Object.entries(defaultHandoffUrls)) {
+      expect(screen.getByRole('link', { name: `Open on ${platform}` })).toHaveAttribute('href', url)
+      expect(screen.getByRole('link', { name: `Open on ${platform}` })).toHaveAttribute('target', '_blank')
+      expect(screen.getByRole('link', { name: `Open on ${platform}` })).toHaveAttribute(
+        'rel',
+        'noopener noreferrer',
+      )
+    }
+  })
+
+  it('disables handoff when a platform is unavailable or has no configured URL', async () => {
+    const response = structuredClone(realCompleteFixture)
+    response.platforms[0] = { ...response.platforms[0], available: false }
+    mockApiPost.mockResolvedValue(response)
+    renderCompare(undefined, { Talabat: defaultHandoffUrls.Talabat, 'Noon Food': null })
+    await screen.findByText('Same price on both')
+    expect(screen.getByRole('button', { name: 'Open on Talabat' })).toBeDisabled()
+    expect(screen.getByText('This platform is unavailable.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Open on Noon Food' })).toBeDisabled()
+    expect(screen.getByText('No direct restaurant link is available.')).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'Open on Talabat' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'Open on Noon Food' })).not.toBeInTheDocument()
+  })
+
+  it('copies platform-specific matched names and missing items without prices', async () => {
+    const writeText = mockClipboard()
+    mockApiPost.mockResolvedValue(withNoonOnlyItem())
+    renderCompare([...sharedItems, hotcakeItem])
+    await screen.findByText('Only platform with your full basket: Noon Food')
+    fireEvent.click(screen.getByRole('button', { name: 'Copy basket for Talabat' }))
+    await screen.findByText('Copied')
+    expect(writeText).toHaveBeenNthCalledWith(1, [
+      "Restaurant: McDonald's",
+      'Location: UAE / Dubai / Dubai Silicon Oasis',
+      '1x 1 pc McPops',
+      '1x 3 pcs Chicken Tenders',
+      '1x 3 pcs Chicken Tenders Large Meal',
+      'Not found on this platform: 3 Pcs Hotcake Meal With Banana',
+    ].join('\n'))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Copy basket for Noon Food' }))
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(2))
+    expect(writeText).toHaveBeenNthCalledWith(2, [
+      "Restaurant: McDonald's",
+      'Location: UAE / Dubai / Dubai Silicon Oasis',
+      '1x 1 Pc Mcpops',
+      '1x 3 Pcs Chicken Tenders',
+      '1x 3 Pcs Chicken Tenders Large Meal',
+      '1x 3 Pcs Hotcake Meal With Banana',
+    ].join('\n'))
+    expect(writeText.mock.calls.flat().join('\n')).not.toMatch(/AED|\$\d/)
+  })
+
+  it('falls back to selecting and copying text when clipboard writing fails', async () => {
+    mockClipboard(vi.fn().mockRejectedValue(new Error('clipboard denied')))
+    const execCommand = vi.fn(() => true)
+    Object.defineProperty(document, 'execCommand', {
+      configurable: true,
+      value: execCommand,
+    })
+    mockApiPost.mockResolvedValue(realCompleteFixture)
+    renderCompare()
+    await screen.findByText('Same price on both')
+    fireEvent.click(screen.getByRole('button', { name: 'Copy basket for Talabat' }))
+    expect(await screen.findByText('Copied')).toBeInTheDocument()
+    expect(execCommand).toHaveBeenCalledWith('copy')
   })
 
   it('shows real checkout validation evidence when present', async () => {

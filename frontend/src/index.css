@@ -59,6 +59,11 @@ button { cursor: pointer; border: 0; border-radius: 8px; padding: 10px 16px; bac
 .comparison-platform-card.incomplete { opacity: 0.72; border-style: dashed; }
 .comparison-platform-card header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin: 0 0 12px; }
 .comparison-platform-card h2 { margin: 0; }
+.handoff-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 12px 0; }
+.handoff-actions > span { display: inline-flex; flex-direction: column; align-items: start; gap: 4px; }
+.handoff-actions small { color: #667085; }
+.handoff-actions button:disabled { cursor: not-allowed; opacity: 0.6; }
+.handoff-actions a { display: inline-block; padding: 10px 16px; border-radius: 8px; background: #2457d6; color: white; font-weight: 700; text-decoration: none; }
 .winner-badge { padding: 4px 8px; border-radius: 999px; background: #e8f7ed; color: #176b36; font-size: 0.85rem; font-weight: 700; }
 .comparison-items { list-style: none; padding: 0; margin: 16px 0; display: grid; gap: 8px; }
 .comparison-items li { display: grid; gap: 4px; padding: 10px; border: 1px solid #edf0f4; border-radius: 8px; }

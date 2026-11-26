@@ -11,6 +11,7 @@ export interface MetaRestaurantResponse {
   location: string
   country: string
   city: string
+  handoff_url: string | null
 }
 
 export type MenuPlatformStatus =

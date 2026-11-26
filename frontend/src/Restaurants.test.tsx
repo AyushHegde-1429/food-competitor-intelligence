@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { describe, expect, it, vi } from 'vitest'
 import Restaurants, { statusMessage } from './Restaurants'
-import { SelectionProvider } from './store/SelectionContext'
+import { SelectionProvider, useSelection } from './store/SelectionContext'
 
 vi.mock('./api/client', () => ({
   apiGet: vi.fn(),
@@ -21,11 +21,17 @@ vi.mock('./api/client', () => ({
 import { apiGet } from './api/client'
 const mockApiGet = vi.mocked(apiGet)
 
+function SelectionProbe() {
+  const { selection } = useSelection()
+  return <output aria-label="Current selection">{JSON.stringify(selection)}</output>
+}
+
 function renderScreen(path = '/restaurants?country=UAE&city=Dubai&location=Dubai%20Silicon%20Oasis') {
   return render(
     <MemoryRouter initialEntries={[path]}>
       <SelectionProvider>
         <Restaurants />
+        <SelectionProbe />
       </SelectionProvider>
     </MemoryRouter>,
   )
@@ -49,14 +55,27 @@ describe('Restaurants', () => {
 
   it('shows grouped platform cards and the single-platform message', async () => {
     mockApiGet.mockResolvedValue([
-      { restaurant: 'McDonald\'s', restaurant_id: 'McDonald\'s', platform: 'Talabat', location: 'Dubai Silicon Oasis', country: 'UAE', city: 'Dubai' },
-      { restaurant: 'McDonald\'s', restaurant_id: 'McDonald\'s', platform: 'Noon Food', location: 'Dubai Silicon Oasis', country: 'UAE', city: 'Dubai' },
-      { restaurant: 'Jazeel', restaurant_id: 'Jazeel', platform: 'Talabat', location: 'Dubai Silicon Oasis', country: 'UAE', city: 'Dubai' },
+      { restaurant: 'McDonald\'s', restaurant_id: 'McDonald\'s', platform: 'Talabat', location: 'Dubai Silicon Oasis', country: 'UAE', city: 'Dubai', handoff_url: 'https://www.talabat.com/uae/restaurant/example' },
+      { restaurant: 'McDonald\'s', restaurant_id: 'McDonald\'s', platform: 'Noon Food', location: 'Dubai Silicon Oasis', country: 'UAE', city: 'Dubai', handoff_url: null },
+      { restaurant: 'Jazeel', restaurant_id: 'Jazeel', platform: 'Talabat', location: 'Dubai Silicon Oasis', country: 'UAE', city: 'Dubai', handoff_url: 'https://www.talabat.com/uae/restaurant/jazeel' },
     ] as never)
     renderScreen()
     expect(await screen.findByText('McDonald\'s')).toBeInTheDocument()
     expect(screen.getByText('Platforms: Noon Food, Talabat')).toBeInTheDocument()
     expect(screen.getByText('Only on Talabat, comparison not possible')).toBeInTheDocument()
+  })
+
+  it('stores platform handoff URLs with the selected restaurant', async () => {
+    mockApiGet.mockResolvedValue([
+      { restaurant: 'McDonald\'s', restaurant_id: 'McDonald\'s', platform: 'Talabat', location: 'Dubai Silicon Oasis', country: 'UAE', city: 'Dubai', handoff_url: 'https://www.talabat.com/uae/restaurant/example' },
+      { restaurant: 'McDonald\'s', restaurant_id: 'McDonald\'s', platform: 'Noon Food', location: 'Dubai Silicon Oasis', country: 'UAE', city: 'Dubai', handoff_url: null },
+    ] as never)
+    renderScreen()
+    expect(await screen.findByText("McDonald's")).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Select restaurant' }))
+    expect(screen.getByLabelText('Current selection')).toHaveTextContent(
+      '"handoffUrls":{"Talabat":"https://www.talabat.com/uae/restaurant/example","Noon Food":null}',
+    )
   })
 
   it('retries after an error', async () => {

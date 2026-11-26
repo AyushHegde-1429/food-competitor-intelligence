@@ -138,6 +138,52 @@ function platformWinnerMessage(response: BasketComparisonResponse): string {
   return winnerReasonLabel(response.comparison.winner_reason)
 }
 
+export function platformBasketCopyText(
+  restaurant: string,
+  country: string,
+  city: string,
+  location: string,
+  platform: BasketPlatformResult,
+): string {
+  const lines = [
+    `Restaurant: ${restaurant}`,
+    `Location: ${country} / ${city} / ${location}`,
+    ...platform.matched_items.flatMap((item) => (
+      item.matched_name === null ? [] : [`${item.quantity}x ${item.matched_name}`]
+    )),
+  ]
+  if (platform.missing_items.length > 0) {
+    lines.push(`Not found on this platform: ${platform.missing_items.map((item) => item.requested_name).join(', ')}`)
+  }
+  return lines.join('\n')
+}
+
+async function copyText(text: string): Promise<void> {
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text)
+      return
+    } catch {
+      // Fall back to the selectable-text copy path.
+    }
+  }
+
+  const textarea = document.createElement('textarea')
+  textarea.value = text
+  textarea.setAttribute('readonly', '')
+  textarea.style.position = 'fixed'
+  textarea.style.opacity = '0'
+  document.body.appendChild(textarea)
+  textarea.select()
+  let copied = false
+  try {
+    copied = document.execCommand('copy')
+  } finally {
+    textarea.remove()
+  }
+  if (!copied) throw new Error('Clipboard copy was rejected')
+}
+
 function platformComparisonValue(
   platform: BasketPlatformResult,
   basis: BasketComparisonBasis,
@@ -165,15 +211,31 @@ function PlatformCard({
   platform,
   basis,
   winner,
+  handoffUrl,
+  restaurant,
+  country,
+  city,
+  location,
 }: {
   platform: BasketPlatformResult
   basis: BasketComparisonBasis
   winner: string | null
+  handoffUrl: string | null
+  restaurant: string
+  country: string
+  city: string
+  location: string
 }) {
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'error'>('idle')
   const total = platformComparisonValue(platform, basis)
   const warning = platform.freshness_status === 'stale'
     || platform.freshness_status === 'aging'
     || platform.should_refresh
+  const handoffDisabledReason = !platform.available
+    ? 'This platform is unavailable.'
+    : !handoffUrl ? 'No direct restaurant link is available.' : null
+  const staleHandoffWarning = platform.freshness_status === 'stale'
+    || platform.freshness_status === 'aging'
 
   return (
     <article
@@ -189,6 +251,38 @@ function PlatformCard({
       <span className="freshness-badge">{platform.freshness_label ?? freshnessMessage(platform.freshness_status)}</span>
       <p>{platform.collected_at ? `Checked ${relativeTime(platform.collected_at)}` : 'Never checked'}</p>
       {warning ? <p className="warning">Prices may be outdated or need refreshing.</p> : null}
+      <div className="handoff-actions">
+        {handoffDisabledReason ? (
+          <span>
+            <button type="button" disabled>Open on {platform.platform}</button>
+            <small>{handoffDisabledReason}</small>
+          </span>
+        ) : (
+          <a href={handoffUrl ?? undefined} target="_blank" rel="noopener noreferrer">
+            Open on {platform.platform}
+          </a>
+        )}
+        <button
+          type="button"
+          onClick={() => {
+            setCopyState('idle')
+            void copyText(platformBasketCopyText(restaurant, country, city, location, platform))
+              .then(() => setCopyState('copied'))
+              .catch(() => setCopyState('error'))
+          }}
+        >
+          Copy basket for {platform.platform}
+        </button>
+        {copyState === 'copied' ? <span role="status">Copied</span> : null}
+        {copyState === 'error' ? (
+          <span role="alert">Could not copy the basket. Check clipboard permissions and try again.</span>
+        ) : null}
+        {staleHandoffWarning ? (
+          <p className="warning">
+            Prices were checked {relativeTime(platform.collected_at)}. Confirm them on {platform.platform}.
+          </p>
+        ) : null}
+      </div>
 
       <ul className="comparison-items">
         {platform.items.map((item, index) => (
@@ -403,7 +497,14 @@ export function Compare() {
                 key={platform.platform}
                 platform={platform}
                 basis={response.comparison.comparison_basis}
-                winner={response.comparison.cheapest_platform}
+                winner={response.comparison.winner_reason === 'Equal basket cost'
+                  ? null
+                  : response.comparison.cheapest_platform}
+                handoffUrl={selection.handoffUrls[platform.platform] ?? null}
+                restaurant={selection.restaurantId}
+                country={selection.country}
+                city={selection.city}
+                location={selection.location}
               />
             ))}
           </section>
