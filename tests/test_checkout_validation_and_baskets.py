@@ -13,9 +13,11 @@ import database
 class CheckoutValidationAndBasketTests(unittest.TestCase):
     def setUp(self):
         self.original_database_path = database.DB_NAME
+        self.original_admin_token = os.environ.get("CARTLY_ADMIN_TOKEN")
         self.temp_dir = tempfile.TemporaryDirectory()
         database.DB_NAME = os.path.join(self.temp_dir.name, "checkout.sqlite")
         database.create_database()
+        os.environ["CARTLY_ADMIN_TOKEN"] = "test-admin-token"
         self.restaurant = "Validation Cafe"
         self.country = "UAE"
         self.city = "Dubai"
@@ -24,6 +26,10 @@ class CheckoutValidationAndBasketTests(unittest.TestCase):
 
     def tearDown(self):
         database.DB_NAME = self.original_database_path
+        if self.original_admin_token is None:
+            os.environ.pop("CARTLY_ADMIN_TOKEN", None)
+        else:
+            os.environ["CARTLY_ADMIN_TOKEN"] = self.original_admin_token
         self.temp_dir.cleanup()
 
     def _save_snapshot(
@@ -255,7 +261,7 @@ class CheckoutValidationAndBasketTests(unittest.TestCase):
         states = {row["platform"]: row for row in comparison["platform_states"]}
         self.assertEqual(states["Talabat"]["current_availability"], "empty")
         self.assertEqual(states["Noon Food"]["current_availability"], "available")
-        with TestClient(api.app) as client:
+        with TestClient(api.app, headers={"X-Admin-Token": "test-admin-token"}) as client:
             api_comparison = client.get("/compare", params={
                 "restaurant": self.restaurant, "item": "Burger", "country": self.country,
                 "city": self.city, "location": self.location,
@@ -322,7 +328,7 @@ class CheckoutValidationAndBasketTests(unittest.TestCase):
         )
         self.assertEqual(all_unavailable["items"], [])
         self.assertEqual(all_unavailable["number_of_platforms_with_data"], 0)
-        with TestClient(api.app) as client:
+        with TestClient(api.app, headers={"X-Admin-Token": "test-admin-token"}) as client:
             query = {
                 "restaurant": self.restaurant, "country": self.country,
                 "city": self.city, "location": self.location,
@@ -417,7 +423,7 @@ class CheckoutValidationAndBasketTests(unittest.TestCase):
 
     def test_checkout_and_basket_api_smoke_with_temporary_database(self):
         self._seed_two_platforms()
-        with TestClient(api.app) as client:
+        with TestClient(api.app, headers={"X-Admin-Token": "test-admin-token"}) as client:
             no_validation = client.get("/checkout-validation")
             self.assertEqual(no_validation.status_code, 200)
             self.assertEqual(no_validation.json()["message"], "no real checkout validations yet")

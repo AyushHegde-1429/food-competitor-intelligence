@@ -1,4 +1,5 @@
 import os
+import secrets
 import sqlite3
 from datetime import datetime, timezone
 from typing import Any, Literal
@@ -7,6 +8,8 @@ import database as database_module
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, StrictBool, field_validator
+from starlette.requests import Request
+from starlette.responses import JSONResponse, Response
 
 from collectors import get_collector, list_platforms
 from configurations import list_configurations
@@ -660,6 +663,31 @@ def _cors_settings(value: str | None = None) -> dict[str, Any]:
 
 app = FastAPI(title="FoodLens API", version="1.0.0")
 app.add_middleware(CORSMiddleware, **_cors_settings())
+
+
+@app.middleware("http")
+async def require_admin_token_for_writes(
+    request: Request, call_next: Any,
+) -> Response:
+    if request.method not in {"POST", "PUT", "PATCH", "DELETE"}:
+        return await call_next(request)
+    if request.method == "POST" and request.url.path == "/cart/compare":
+        return await call_next(request)
+
+    expected_token = os.environ.get("CARTLY_ADMIN_TOKEN", "")
+    if not expected_token:
+        return JSONResponse(
+            status_code=503,
+            content={"detail": "Administrative writes are disabled until CARTLY_ADMIN_TOKEN is configured"},
+        )
+    supplied_token = request.headers.get("x-admin-token", "")
+    if not supplied_token:
+        authorization = request.headers.get("authorization", "")
+        if authorization.casefold().startswith("bearer "):
+            supplied_token = authorization[7:].strip()
+    if not supplied_token or not secrets.compare_digest(supplied_token, expected_token):
+        return JSONResponse(status_code=403, content={"detail": "A valid admin token is required"})
+    return await call_next(request)
 
 
 def _resolve_configured_location(

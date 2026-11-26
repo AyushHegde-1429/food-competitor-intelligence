@@ -20,12 +20,18 @@ from fastapi.testclient import TestClient
 class DataQualityHardeningTests(unittest.TestCase):
     def setUp(self):
         self.original_database_path = database.DB_NAME
+        self.original_admin_token = os.environ.get("CARTLY_ADMIN_TOKEN")
         self.temp_dir = tempfile.TemporaryDirectory()
         database.DB_NAME = os.path.join(self.temp_dir.name, "quality.sqlite")
         database.create_database()
+        os.environ["CARTLY_ADMIN_TOKEN"] = "test-admin-token"
 
     def tearDown(self):
         database.DB_NAME = self.original_database_path
+        if self.original_admin_token is None:
+            os.environ.pop("CARTLY_ADMIN_TOKEN", None)
+        else:
+            os.environ["CARTLY_ADMIN_TOKEN"] = self.original_admin_token
         self.temp_dir.cleanup()
 
     def _configuration(self, *, executable, excluded=()):
@@ -315,7 +321,9 @@ class DataQualityHardeningTests(unittest.TestCase):
             "items": [{"name": "Burger", "price_aed": 10}],
             "menu_items": [{"name": "Burger", "price_aed": 10, "available": True}],
         })
-        with patch("api.get_collector", return_value=collector), TestClient(api.app) as client:
+        with patch("api.get_collector", return_value=collector), TestClient(
+            api.app, headers={"X-Admin-Token": "test-admin-token"}
+        ) as client:
             response = client.post("/collections", json={
                 "platform": configuration.platform, "country": configuration.country,
                 "city": configuration.city, "restaurant": configuration.restaurant,
@@ -460,7 +468,7 @@ class DataQualityHardeningTests(unittest.TestCase):
                 {"name": "Burger and Fries", "price_aed": 10},
             ],
         )
-        with TestClient(api.app) as client:
+        with TestClient(api.app, headers={"X-Admin-Token": "test-admin-token"}) as client:
             response = client.get("/data-quality")
         self.assertEqual(response.status_code, 200)
         payload = response.json()

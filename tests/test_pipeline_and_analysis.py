@@ -15,12 +15,18 @@ import main
 
 class PipelineAndAnalysisTests(unittest.TestCase):
     def setUp(self):
+        self.original_admin_token = os.environ.get("CARTLY_ADMIN_TOKEN")
+        os.environ["CARTLY_ADMIN_TOKEN"] = "test-admin-token"
         self.temp_dir = tempfile.TemporaryDirectory()
         self.db_path = os.path.join(self.temp_dir.name, "test_food_competitor.db")
         database.DB_NAME = self.db_path
         database.create_database()
 
     def tearDown(self):
+        if self.original_admin_token is None:
+            os.environ.pop("CARTLY_ADMIN_TOKEN", None)
+        else:
+            os.environ["CARTLY_ADMIN_TOKEN"] = self.original_admin_token
         self.temp_dir.cleanup()
 
     def test_collection_run_records_success_and_failure(self):
@@ -230,7 +236,7 @@ class PipelineAndAnalysisTests(unittest.TestCase):
         self.assertGreater(overall["errors"], 0)
 
     def test_new_and_existing_health_and_matching_api_routes(self):
-        with TestClient(api.app) as client:
+        with TestClient(api.app, headers={"X-Admin-Token": "test-admin-token"}) as client:
             query = {
                 "restaurant": "API Cafe", "country": "UAE", "city": "Dubai",
                 "location": "Marina", "platform_a": "Talabat", "platform_b": "Noon Food",
@@ -724,7 +730,7 @@ class PipelineAndAnalysisTests(unittest.TestCase):
         self.assertEqual(len(analytics["cheapest_platform_by_item"]), 1)
         self.assertIn("cheapest_platform_by_item", analytics["truncated_sections"])
 
-        with TestClient(api.app) as client:
+        with TestClient(api.app, headers={"X-Admin-Token": "test-admin-token"}) as client:
             history = client.get("/history", params={
                 "restaurant": "Limit Cafe", "item": "Burger", "country": "UAE",
                 "city": "Dubai", "location": "Marina", "days": 30, "limit": 1,

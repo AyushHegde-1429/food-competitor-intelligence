@@ -16,3 +16,5 @@ reports/*.json
 node_modules/
 dist/
 .env*
+!.env.example
+!frontend/.env.example

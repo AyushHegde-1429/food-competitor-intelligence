@@ -16,14 +16,20 @@ from configurations import CollectionConfiguration, CONFIGURATION_CATALOG
 class FrontendApiTests(unittest.TestCase):
     def setUp(self):
         self.original_database_path = database.DB_NAME
+        self.original_admin_token = os.environ.get("CARTLY_ADMIN_TOKEN")
         self.temp_dir = tempfile.TemporaryDirectory()
         database.DB_NAME = os.path.join(self.temp_dir.name, "frontend.sqlite")
         database.create_database()
-        self.client = TestClient(api.app)
+        os.environ["CARTLY_ADMIN_TOKEN"] = "test-admin-token"
+        self.client = TestClient(api.app, headers={"X-Admin-Token": "test-admin-token"})
 
     def tearDown(self):
         self.client.close()
         database.DB_NAME = self.original_database_path
+        if self.original_admin_token is None:
+            os.environ.pop("CARTLY_ADMIN_TOKEN", None)
+        else:
+            os.environ["CARTLY_ADMIN_TOKEN"] = self.original_admin_token
         self.temp_dir.cleanup()
 
     def _save_menu(
@@ -63,6 +69,32 @@ class FrontendApiTests(unittest.TestCase):
                 "Origin": "https://two.example", "Access-Control-Request-Method": "GET",
             })
         self.assertEqual(response.headers["access-control-allow-origin"], "https://two.example")
+
+    def test_write_routes_require_a_configured_admin_token(self):
+        feedback = {
+            "platform": "Talabat",
+            "restaurant": "Token Cafe",
+            "location": "Marina",
+            "cartly_known_total": 20,
+            "actual_checkout_total": 22,
+        }
+        with patch.dict(os.environ, {"CARTLY_ADMIN_TOKEN": ""}):
+            disabled = self.client.post("/checkout-feedback", json=feedback)
+            compare = self.client.post("/cart/compare", json={
+                "restaurant": "Token Cafe", "country": "UAE", "city": "Dubai",
+                "location": "Marina", "items": [{"name": "Burger", "quantity": 1}],
+            })
+        self.assertEqual(disabled.status_code, 503)
+        self.assertEqual(compare.status_code, 200)
+
+        rejected = self.client.post(
+            "/checkout-feedback",
+            json=feedback,
+            headers={"X-Admin-Token": "wrong-token"},
+        )
+        self.assertEqual(rejected.status_code, 403)
+        accepted = self.client.post("/checkout-feedback", json=feedback)
+        self.assertEqual(accepted.status_code, 200, accepted.text)
 
     def test_locations_are_actual_configured_distinct_records(self):
         self.assertEqual(self.client.get("/meta/locations").json(), [])
