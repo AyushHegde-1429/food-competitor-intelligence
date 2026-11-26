@@ -16,7 +16,9 @@ No deployment has been performed as part of this change.
 3. Clone the repository and copy `.env.example` to `.env`.
 4. Set `CARTLY_ADMIN_TOKEN` to a newly generated private random value. Set
    `CORS_ORIGINS` to the exact browser origin that hosts the frontend. Do not
-   commit `.env`.
+   commit `.env`. `SCHEDULE_PLATFORMS` defaults to `Noon Food`; include
+   `Talabat` in its comma-separated value only when you intend to enable
+   Talabat collection.
 5. Ensure the mounted volume is writable by the container's non-root user
    (UID 10001).
 6. Start the API and scheduler with Docker Compose. Verify `GET /health` and
@@ -38,6 +40,8 @@ or the container volume over HTTP.
   the same SQLite file; this setup is a single-node deployment.
 - The scheduler serializes targets and pauses a host after consecutive HTTP
   403/429 responses. It does not work around access blocks.
+- `SCHEDULE_PLATFORMS` is a comma-separated platform allowlist for scheduled
+  collection. The default is `Noon Food`; Talabat is opt-in.
 - Browser-origin configuration is not authentication. All mutating API routes
   require the separately configured admin token; comparison requests remain
   read-only.

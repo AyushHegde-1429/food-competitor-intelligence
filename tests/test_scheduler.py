@@ -30,6 +30,7 @@ class SchedulerTests(unittest.TestCase):
             host_min_delay_seconds=0,
             host_jitter_seconds=0,
             blocked_cooldown_hours=1,
+            platforms=frozenset({"talabat", "noon food"}),
         )
 
     def tearDown(self):
@@ -48,9 +49,41 @@ class SchedulerTests(unittest.TestCase):
         )
 
     def test_interval_minimum_and_environment_defaults(self):
-        self.assertEqual(ScheduleSettings.from_env({}).interval_minutes, 180)
+        defaults = ScheduleSettings.from_env({})
+        self.assertEqual(defaults.interval_minutes, 180)
+        self.assertEqual(defaults.platforms, frozenset({"noon food"}))
         with self.assertRaisesRegex(ValueError, "at least 60"):
             ScheduleSettings.from_env({"SCHEDULE_INTERVAL_MINUTES": "59"})
+
+    def test_talabat_targets_are_skipped_unless_platform_is_configured(self):
+        configurations = [
+            self._configuration("Talabat", "Talabat Cafe", "talabat.com"),
+            self._configuration("Noon Food", "Noon Cafe", "food.noon.com"),
+        ]
+        called_platforms = []
+
+        def fake_runner(*, configuration, **_kwargs):
+            called_platforms.append(configuration.platform)
+            return {"status": "success"}
+
+        default_scheduler = CollectionScheduler(
+            settings=ScheduleSettings.from_env({}),
+            configurations=configurations,
+            run_target=fake_runner,
+            now=lambda: self.now,
+        )
+        default_scheduler.run_once()
+        self.assertEqual(called_platforms, ["Noon Food"])
+
+        called_platforms.clear()
+        opt_in_scheduler = CollectionScheduler(
+            settings=ScheduleSettings.from_env({"SCHEDULE_PLATFORMS": "Noon Food, Talabat"}),
+            configurations=configurations,
+            run_target=fake_runner,
+            now=lambda: self.now,
+        )
+        opt_in_scheduler.run_once()
+        self.assertEqual(called_platforms, ["Talabat", "Noon Food"])
 
     def test_circuit_breaker_opens_on_second_block_and_closes_after_cooldown(self):
         breaker = HostCircuitBreaker(cooldown=timedelta(hours=1))

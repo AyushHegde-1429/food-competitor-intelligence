@@ -25,6 +25,7 @@ class ScheduleSettings:
     host_min_delay_seconds: float = 5.0
     host_jitter_seconds: float = 3.0
     blocked_cooldown_hours: float = 12.0
+    platforms: frozenset[str] = frozenset({"noon food"})
 
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> ScheduleSettings:
@@ -33,13 +34,18 @@ class ScheduleSettings:
         host_delay = float(values.get("SCHEDULE_HOST_MIN_DELAY_SECONDS", "5"))
         jitter = float(values.get("SCHEDULE_HOST_JITTER_SECONDS", "3"))
         cooldown = float(values.get("SCHEDULE_BLOCK_COOLDOWN_HOURS", "12"))
+        platforms = frozenset(
+            platform.strip().casefold()
+            for platform in values.get("SCHEDULE_PLATFORMS", "Noon Food").split(",")
+            if platform.strip()
+        )
         if interval < 60:
             raise ValueError("SCHEDULE_INTERVAL_MINUTES must be at least 60")
         if host_delay < 0 or jitter < 0:
             raise ValueError("Host delay and jitter settings must not be negative")
         if cooldown <= 0:
             raise ValueError("SCHEDULE_BLOCK_COOLDOWN_HOURS must be greater than zero")
-        return cls(interval, host_delay, jitter, cooldown)
+        return cls(interval, host_delay, jitter, cooldown, platforms)
 
 
 class HostCircuitBreaker:
@@ -196,9 +202,14 @@ class CollectionScheduler:
         now: Callable[[], datetime] = _now_utc,
     ):
         self.settings = settings or ScheduleSettings.from_env()
-        self.configurations = list(
+        configured_targets = (
             configurations if configurations is not None else get_executable_configurations()
         )
+        self.configurations = [
+            configuration
+            for configuration in configured_targets
+            if configuration.platform.strip().casefold() in self.settings.platforms
+        ]
         self.run_target = run_target or database.execute_collection_run
         self.sleep = sleep
         self.jitter = jitter
