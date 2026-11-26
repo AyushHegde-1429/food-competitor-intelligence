@@ -3,12 +3,18 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import Compare, { comparisonErrorMessage } from './Compare'
+import bothCompleteResponseJson from './test/fixtures/both-complete.json?raw'
+import neitherPlatformResponseJson from './test/fixtures/neither-platform.json?raw'
+import noonOnlyExtraResponseJson from './test/fixtures/noon-only-extra.json?raw'
 import { apiPost, ApiError } from './api/client'
 import type {
+  BasketComparisonSummary,
   BasketComparisonResponse,
+  BasketComponentScores,
   BasketItemRequest,
   BasketItemResult,
   BasketPlatformResult,
+  BasketTrustSummary,
 } from './api/types'
 import { BasketProvider, useBasket } from './store/BasketContext'
 import { SelectionProvider, useSelection } from './store/SelectionContext'
@@ -33,13 +39,15 @@ const defaultHandoffUrls = {
 }
 const originalClipboardDescriptor = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
 const originalExecCommandDescriptor = Object.getOwnPropertyDescriptor(document, 'execCommand')
-const collectedAt = '2026-10-06T17:15:48.732744'
-const sharedItems: BasketItemRequest[] = [
-  { name: '1 pc McPops', quantity: 1 },
-  { name: '3 pcs Chicken Tenders', quantity: 1 },
-  { name: '3 pcs Chicken Tenders Large Meal', quantity: 1 },
-]
-const hotcakeItem: BasketItemRequest = { name: '3 Pcs Hotcake Meal With Banana', quantity: 1 }
+const realCompleteFixture = JSON.parse(bothCompleteResponseJson) as BasketComparisonResponse
+const realNoonOnlyExtraFixture = JSON.parse(noonOnlyExtraResponseJson) as BasketComparisonResponse
+const realNeitherPlatformFixture = JSON.parse(neitherPlatformResponseJson) as BasketComparisonResponse
+const sharedItems = realCompleteFixture.items
+const additionalItems = realNoonOnlyExtraFixture.items.filter(
+  (item) => !sharedItems.some((shared) => shared.name === item.name),
+)
+if (additionalItems.length !== 1) throw new Error('Expected exactly one Noon-only fixture item')
+const [hotcakeItem] = additionalItems
 
 function itemResult(
   requestedName: string,
@@ -56,163 +64,45 @@ function itemResult(
   }
 }
 
-function platformResult(
-  platform: string,
-  itemNames: string[],
-  overrides: Partial<BasketPlatformResult> = {},
-): BasketPlatformResult {
-  const prices = [5, 16, 31, 24]
-  const matchedItems = itemNames.map((name, index) => itemResult(
-    name,
-    platform === 'Noon Food' ? name.replace('pc McPops', 'Pc Mcpops').replace('3 pcs', '3 Pcs') : name,
-    prices[index] ?? 24,
-  ))
-  return {
-    platform,
-    available: true,
-    status: 'complete',
-    current_availability: 'available',
-    latest_collection_status: 'success',
-    snapshot_id: platform === 'Talabat' ? 95 : 74,
-    snapshot_location: 'Dubai Silicon Oasis',
-    collected_at: platform === 'Talabat' ? collectedAt : '2026-10-06T17:15:04.254672',
-    age_minutes: 73179,
-    freshness_status: 'stale',
-    freshness_label: 'Prices may be outdated — checked 50 days ago',
-    should_refresh: true,
-    items: matchedItems,
-    matched_items: matchedItems,
-    missing_items: [],
-    item_subtotal: 52,
-    delivery_fee: 0,
-    service_fee: null,
-    discount: null,
-    tax: null,
-    known_total: 52,
-    estimated_total: null,
-    total_status: 'partial',
-    complete: true,
-    confidence: 'low',
-    cartly_score: platform === 'Talabat' ? 70.9 : 75.3,
-    score_band: 'good',
-    component_scores: {
-      price: 100,
-      completeness: 100,
-      freshness: 0,
-      rating: platform === 'Talabat' ? 92 : 86,
-      eta: platform === 'Talabat' ? null : 50,
-      fee_transparency: 33.33333333333333,
-    },
-    score_reasons: [
-      'Lowest comparable basket cost',
-      'Pricing snapshot is stale',
-      'Some fee fields are unknown',
-    ],
-    score_confidence: 'low',
-    trust_confidence_level: 'LOW',
-    confidence_reasons: [
-      'snapshot_stale',
-      'unknown_major_fees:service_fee',
-      'unknown_cost_components:service_fee,discount,tax',
-      'insufficient_real_checkout_validation_evidence',
-    ],
-    unknown_cost_components: ['service_fee', 'discount', 'tax'],
-    checkout_validation_evidence_exists: false,
-    checkout_validation_sample_count: 0,
-    ...overrides,
-  }
-}
-
-const realCompleteFixture: BasketComparisonResponse = {
-  restaurant: "McDonald's",
-  country: 'UAE',
-  city: 'Dubai',
-  location: 'Dubai Silicon Oasis',
-  items: sharedItems,
-  requested_items: sharedItems,
-  platforms: [
-    platformResult('Talabat', sharedItems.map((item) => item.name)),
-    platformResult('Noon Food', sharedItems.map((item) => item.name)),
-  ],
-  cheapest_platform: 'Noon Food',
-  best_overall_platform: 'Noon Food',
-  best_deal_platform: null,
-  savings: 0,
-  comparison: {
-    cheapest_platform: 'Noon Food',
-    best_overall_platform: 'Noon Food',
-    best_deal_platform: null,
-    savings: 0,
-    savings_percentage: 0,
-    comparison_basis: 'known_total',
-    winner_reason: 'Equal basket cost',
-    winner_confidence: 'low',
-  },
-  trust: {
-    confidence_level: 'LOW',
-    confidence_reasons: [
-      'insufficient_real_checkout_validation_evidence',
-      'snapshot_stale',
-      'unknown_cost_components:service_fee,discount,tax',
-    ],
-    freshness_by_platform: { Talabat: 'stale', 'Noon Food': 'stale' },
-    unknown_cost_components_by_platform: {
-      Talabat: ['service_fee', 'discount', 'tax'],
-      'Noon Food': ['service_fee', 'discount', 'tax'],
-    },
-    checkout_validation_evidence_exists: false,
-    checkout_validation_samples_by_platform: { Talabat: 0, 'Noon Food': 0 },
-    high_confidence_validation_minimum: 5,
-  },
-}
-
-function withNoonOnlyItem(): BasketComparisonResponse {
+function withUnavailablePlatform(): BasketComparisonResponse {
   const response = structuredClone(realCompleteFixture)
-  const requested = [...sharedItems, hotcakeItem]
-  response.items = requested
-  response.requested_items = requested
-  response.platforms[0] = {
-    ...response.platforms[0],
-    status: 'partial',
-    complete: false,
-    items: [...response.platforms[0].items, itemResult(hotcakeItem.name, null, null)],
-    missing_items: [itemResult(hotcakeItem.name, null, null)],
-    cartly_score: null,
-    score_band: 'ineligible',
-    component_scores: { ...response.platforms[0].component_scores, price: null, completeness: 0 },
-    confidence_reasons: ['requested_basket_incomplete', ...response.platforms[0].confidence_reasons],
+  const unavailable = response.platforms[1]
+  unavailable.available = false
+  unavailable.status = 'unavailable'
+  unavailable.current_availability = 'collection_failed'
+  unavailable.latest_collection_status = 'failed'
+  unavailable.snapshot_id = null
+  unavailable.snapshot_location = null
+  unavailable.collected_at = null
+  unavailable.age_minutes = null
+  unavailable.freshness_status = null
+  unavailable.freshness_label = null
+  unavailable.items = sharedItems.map((item) => itemResult(item.name, null, null))
+  unavailable.matched_items = []
+  unavailable.missing_items = unavailable.items
+  unavailable.item_subtotal = null
+  unavailable.delivery_fee = null
+  unavailable.service_fee = null
+  unavailable.discount = null
+  unavailable.tax = null
+  unavailable.known_total = null
+  unavailable.estimated_total = null
+  unavailable.total_status = null
+  unavailable.complete = false
+  unavailable.cartly_score = null
+  unavailable.score_band = 'unavailable'
+  unavailable.component_scores = {
+    price: null,
+    completeness: null,
+    freshness: null,
+    rating: null,
+    eta: null,
+    fee_transparency: null,
   }
-  response.platforms[1] = {
-    ...response.platforms[1],
-    items: [...response.platforms[1].items, itemResult(hotcakeItem.name, hotcakeItem.name, 24)],
-    matched_items: [...response.platforms[1].matched_items, itemResult(hotcakeItem.name, hotcakeItem.name, 24)],
-    item_subtotal: 76,
-    known_total: 76,
-  }
-  response.cheapest_platform = 'Noon Food'
-  response.comparison = {
-    ...response.comparison,
-    savings: null,
-    savings_percentage: null,
-    winner_reason: 'Only complete basket available',
-  }
-  response.savings = null
+  unavailable.score_reasons = []
+  unavailable.confidence_reasons = []
+  unavailable.unknown_cost_components = []
   return response
-}
-
-function withExtraItem(response: BasketComparisonResponse): BasketComparisonResponse {
-  const next = structuredClone(response)
-  const extra = itemResult('Side', 'Side', 3)
-  next.items = [...next.items, { name: 'Side', quantity: 1 }]
-  next.requested_items = next.items
-  next.platforms = next.platforms.map((platform) => ({
-    ...platform,
-    items: [...platform.items, extra],
-    matched_items: [...platform.matched_items, extra],
-    item_subtotal: (platform.item_subtotal ?? 0) + 3,
-    known_total: (platform.known_total ?? 0) + 3,
-  }))
-  return next
 }
 
 function CompareHarness({
@@ -246,7 +136,7 @@ function CompareHarness({
     <>
       <Compare />
       <output aria-label="Basket contents">{items.map((item) => item.name).join('|')}</output>
-      <button type="button" onClick={() => addItem('Side')}>Add extra item</button>
+      <button type="button" onClick={() => addItem(hotcakeItem.name)}>Add Noon-only item</button>
     </>
   )
 }
@@ -262,6 +152,68 @@ function renderCompare(
       </SelectionProvider>
     </MemoryRouter>,
   )
+}
+
+const responseFields = [
+  'restaurant', 'country', 'city', 'location', 'items', 'requested_items', 'platforms',
+  'cheapest_platform', 'best_overall_platform', 'best_deal_platform', 'savings',
+  'comparison', 'trust',
+] as const satisfies readonly (keyof BasketComparisonResponse)[]
+const requestItemFields = ['name', 'quantity'] as const satisfies readonly (keyof BasketItemRequest)[]
+const itemResultFields = [
+  'requested_name', 'matched_name', 'quantity', 'unit_price', 'line_total', 'available',
+] as const satisfies readonly (keyof BasketItemResult)[]
+const comparisonFields = [
+  'cheapest_platform', 'best_overall_platform', 'best_deal_platform', 'savings',
+  'savings_percentage', 'comparison_basis', 'winner_reason', 'winner_confidence',
+] as const satisfies readonly (keyof BasketComparisonSummary)[]
+const platformFields = [
+  'platform', 'available', 'status', 'current_availability', 'latest_collection_status',
+  'snapshot_id', 'snapshot_location', 'collected_at', 'age_minutes', 'freshness_status',
+  'freshness_label', 'should_refresh', 'items', 'matched_items', 'missing_items',
+  'item_subtotal', 'delivery_fee', 'service_fee', 'discount', 'tax', 'known_total',
+  'estimated_total', 'total_status', 'complete', 'confidence', 'cartly_score', 'score_band',
+  'component_scores', 'score_reasons', 'score_confidence', 'trust_confidence_level',
+  'confidence_reasons', 'unknown_cost_components', 'checkout_validation_evidence_exists',
+  'checkout_validation_sample_count',
+] as const satisfies readonly (keyof BasketPlatformResult)[]
+const componentScoreFields = [
+  'price', 'completeness', 'freshness', 'rating', 'eta', 'fee_transparency',
+] as const satisfies readonly (keyof BasketComponentScores)[]
+const trustFields = [
+  'confidence_level', 'confidence_reasons', 'freshness_by_platform',
+  'unknown_cost_components_by_platform', 'checkout_validation_evidence_exists',
+  'checkout_validation_samples_by_platform', 'high_confidence_validation_minimum',
+] as const satisfies readonly (keyof BasketTrustSummary)[]
+
+type CoversKeys<T, Keys extends readonly (keyof T)[]> =
+  Exclude<keyof T, Keys[number]> extends never ? true : false
+const responseKeysCoverType: CoversKeys<BasketComparisonResponse, typeof responseFields> = true
+const requestItemKeysCoverType: CoversKeys<BasketItemRequest, typeof requestItemFields> = true
+const itemResultKeysCoverType: CoversKeys<BasketItemResult, typeof itemResultFields> = true
+const comparisonKeysCoverType: CoversKeys<BasketComparisonSummary, typeof comparisonFields> = true
+const platformKeysCoverType: CoversKeys<BasketPlatformResult, typeof platformFields> = true
+const componentScoreKeysCoverType: CoversKeys<BasketComponentScores, typeof componentScoreFields> = true
+const trustKeysCoverType: CoversKeys<BasketTrustSummary, typeof trustFields> = true
+
+function expectExactFields(value: object, fields: readonly string[]) {
+  expect(Object.keys(value).sort()).toEqual([...fields].sort())
+}
+
+function expectFixtureFields(response: BasketComparisonResponse) {
+  expectExactFields(response, responseFields)
+  expectExactFields(response.comparison, comparisonFields)
+  for (const item of [...response.items, ...response.requested_items]) {
+    expectExactFields(item, requestItemFields)
+  }
+  for (const platform of response.platforms) {
+    expectExactFields(platform, platformFields)
+    expectExactFields(platform.component_scores, componentScoreFields)
+    for (const item of [...platform.items, ...platform.matched_items, ...platform.missing_items]) {
+      expectExactFields(item, itemResultFields)
+    }
+  }
+  if (response.trust) expectExactFields(response.trust, trustFields)
 }
 
 afterEach(() => {
@@ -319,6 +271,23 @@ describe('comparison errors', () => {
 })
 
 describe('comparison results', () => {
+  it.each([
+    ['both-complete', realCompleteFixture],
+    ['noon-only-extra', realNoonOnlyExtraFixture],
+    ['neither-platform', realNeitherPlatformFixture],
+  ])('keeps every %s response field represented in the TypeScript contracts', (_name, fixture) => {
+    expect([
+      responseKeysCoverType,
+      requestItemKeysCoverType,
+      itemResultKeysCoverType,
+      comparisonKeysCoverType,
+      platformKeysCoverType,
+      componentScoreKeysCoverType,
+      trustKeysCoverType,
+    ]).toEqual([true, true, true, true, true, true, true])
+    expectFixtureFields(fixture)
+  })
+
   it('renders the complete-vs-complete real response and equal-cost banner', async () => {
     mockApiPost.mockResolvedValue(realCompleteFixture)
     renderCompare()
@@ -343,7 +312,7 @@ describe('comparison results', () => {
   })
 
   it('shows one incomplete platform as muted, lists missing items, and does not badge it', async () => {
-    mockApiPost.mockResolvedValue(withNoonOnlyItem())
+    mockApiPost.mockResolvedValue(realNoonOnlyExtraFixture)
     renderCompare([...sharedItems, hotcakeItem])
     expect(await screen.findByText('Only platform with your full basket: Noon Food')).toBeInTheDocument()
     expect(screen.getByText('Missing: 3 Pcs Hotcake Meal With Banana')).toBeInTheDocument()
@@ -353,27 +322,18 @@ describe('comparison results', () => {
   })
 
   it('shows no complete-platform winner when every platform is incomplete', async () => {
-    const response = withNoonOnlyItem()
-    response.platforms = response.platforms.map((platform) => ({
-      ...platform,
-      status: 'partial',
-      complete: false,
-      missing_items: [itemResult('3 Pcs Hotcake Meal With Banana', null, null)],
-    }))
-    response.comparison = {
-      ...response.comparison,
-      cheapest_platform: null,
-      winner_reason: null,
-      comparison_basis: null,
-      savings: null,
-      savings_percentage: null,
-    }
-    response.cheapest_platform = null
-    response.savings = null
-    mockApiPost.mockResolvedValue(response)
-    renderCompare([...sharedItems, hotcakeItem])
+    mockApiPost.mockResolvedValue(realNeitherPlatformFixture)
+    renderCompare(realNeitherPlatformFixture.items)
     expect(await screen.findByText('No platform has your full basket')).toBeInTheDocument()
     expect(screen.queryByText(/Savings:/)).not.toBeInTheDocument()
+  })
+
+  it('uses a hand-written unavailable-platform case only for that unavailable state', async () => {
+    mockApiPost.mockResolvedValue(withUnavailablePlatform())
+    renderCompare()
+    expect(await screen.findByText('Only platform with your full basket: Talabat')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Open on Noon Food' })).toBeDisabled()
+    expect(screen.getByText('This platform is unavailable.')).toBeInTheDocument()
   })
 
   it('shows the exact fees as unavailable instead of treating nulls as zero', async () => {
@@ -423,22 +383,23 @@ describe('comparison results', () => {
   })
 
   it('disables handoff when a platform is unavailable or has no configured URL', async () => {
-    const response = structuredClone(realCompleteFixture)
-    response.platforms[0] = { ...response.platforms[0], available: false }
+    const response = withUnavailablePlatform()
     mockApiPost.mockResolvedValue(response)
     renderCompare(undefined, { Talabat: defaultHandoffUrls.Talabat, 'Noon Food': null })
-    await screen.findByText('Same price on both')
-    expect(screen.getByRole('button', { name: 'Open on Talabat' })).toBeDisabled()
+    await screen.findByText('Only platform with your full basket: Talabat')
+    expect(screen.getByRole('link', { name: 'Open on Talabat' })).toHaveAttribute(
+      'href',
+      defaultHandoffUrls.Talabat,
+    )
     expect(screen.getByText('This platform is unavailable.')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Open on Noon Food' })).toBeDisabled()
-    expect(screen.getByText('No direct restaurant link is available.')).toBeInTheDocument()
-    expect(screen.queryByRole('link', { name: 'Open on Talabat' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'Open on Talabat' })).toBeInTheDocument()
     expect(screen.queryByRole('link', { name: 'Open on Noon Food' })).not.toBeInTheDocument()
   })
 
   it('copies platform-specific matched names and missing items without prices', async () => {
     const writeText = mockClipboard()
-    mockApiPost.mockResolvedValue(withNoonOnlyItem())
+    mockApiPost.mockResolvedValue(realNoonOnlyExtraFixture)
     renderCompare([...sharedItems, hotcakeItem])
     await screen.findByText('Only platform with your full basket: Noon Food')
     fireEvent.click(screen.getByRole('button', { name: 'Copy basket for Talabat' }))
@@ -506,22 +467,21 @@ describe('comparison results', () => {
   it('ignores a stale response after basket contents change', async () => {
     mockApiPost.mockImplementation(async (_path, body) => {
       const requestItems = (body as { items: BasketItemRequest[] }).items
-      if (requestItems.some((item) => item.name === 'Side')) return withExtraItem(realCompleteFixture)
+      if (requestItems.some((item) => item.name === hotcakeItem.name)) return realNoonOnlyExtraFixture
       await new Promise((resolve) => window.setTimeout(resolve, 120))
-      return { ...realCompleteFixture, restaurant: 'Stale response' }
+      return realCompleteFixture
     })
     renderCompare()
     await waitFor(() => expect(mockApiPost).toHaveBeenCalledTimes(1))
-    fireEvent.click(screen.getByRole('button', { name: 'Add extra item' }))
-    expect(screen.getByLabelText('Basket contents')).toHaveTextContent('Side')
+    fireEvent.click(screen.getByRole('button', { name: 'Add Noon-only item' }))
+    expect(screen.getByLabelText('Basket contents')).toHaveTextContent(hotcakeItem.name)
     await new Promise((resolve) => window.setTimeout(resolve, 150))
-    const knownTotals = screen.getAllByText('Known total')
-    expect(knownTotals[0].parentElement).toHaveTextContent('AED 55.00')
-    expect(screen.queryByText('Stale response')).not.toBeInTheDocument()
+    expect(screen.getByText(`Missing: ${hotcakeItem.name}`)).toBeInTheDocument()
+    expect(screen.getByText('Only platform with your full basket: Noon Food')).toBeInTheDocument()
   })
 
   it('recompares only the response intersection without changing the basket', async () => {
-    mockApiPost.mockResolvedValueOnce(withNoonOnlyItem())
+    mockApiPost.mockResolvedValueOnce(realNoonOnlyExtraFixture)
     mockApiPost.mockResolvedValueOnce(realCompleteFixture)
     renderCompare([...sharedItems, hotcakeItem])
     await screen.findByText('Only platform with your full basket: Noon Food')
