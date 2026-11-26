@@ -116,6 +116,24 @@ collection observations, [docs/methodology.md](./docs/methodology.md) for
 calculation details, and [docs/DEPLOY.md](./docs/DEPLOY.md) for deployment
 limits and setup.
 
+## Data location
+
+Cartly selects its SQLite database with `CARTLY_DB_PATH`. If the variable is
+unset or empty, it uses `food_competitor.db` in the current working
+directory. Avoid keeping a database in a synchronized folder such as
+OneDrive. For a local Windows copy outside the repository, this task backed
+up the existing database to `C:\cartly-data\food_competitor.db` using
+SQLite's backup API; the original file was left unchanged.
+
+Set the path in PowerShell before starting the API or scheduler:
+
+```powershell
+$env:CARTLY_DB_PATH = "C:\cartly-data\food_competitor.db"
+```
+
+In Docker Compose, the API and scheduler use `/data/food_competitor.db` on
+their shared persistent volume.
+
 ## Run locally
 
 ### Backend API
@@ -129,8 +147,7 @@ python -m pip install -r requirements.txt
 python -m uvicorn api:app --reload --host 127.0.0.1 --port 8000
 ```
 
-Set `CARTLY_DB_PATH` before starting the API to select a database file. If it
-is unset or empty, Cartly uses the relative `food_competitor.db` path. Set
+Set `CARTLY_DB_PATH` as described in [Data location](#data-location). Set
 `CORS_ORIGINS` to a comma-separated list of allowed browser origins; an empty
 value disables cross-origin browser access. Data-writing API routes require
 `CARTLY_ADMIN_TOKEN`.
