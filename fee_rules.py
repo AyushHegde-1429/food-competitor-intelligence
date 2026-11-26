@@ -38,7 +38,7 @@ class ServiceFeeRule:
         }
 
 
-_OBSERVED_SOURCE = "User observation supplied 2026-11-26"
+_OBSERVED_SOURCE = "Observed by the author in the app on 2026-11-26"
 _OBSERVED_ON = "2026-11-26"
 
 SERVICE_FEE_RULES = {

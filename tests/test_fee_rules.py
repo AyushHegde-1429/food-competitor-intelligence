@@ -33,6 +33,10 @@ class ServiceFeeRuleTests(unittest.TestCase):
             with self.subTest(platform=rule.platform):
                 basis = service_fee_basis(rule.platform)
                 self.assertEqual(basis["observed_on"], "2026-11-26")
+                self.assertEqual(
+                    basis["source"],
+                    "Observed by the author in the app on 2026-11-26",
+                )
                 self.assertFalse(basis["verified"])
                 self.assertEqual(basis["verification_status"], "unverified")
                 self.assertTrue(basis["assumes_prepaid"])

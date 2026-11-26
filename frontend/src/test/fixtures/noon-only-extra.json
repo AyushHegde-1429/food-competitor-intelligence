@@ -49,7 +49,7 @@
       "snapshot_id": 95,
       "snapshot_location": "Dubai Silicon Oasis",
       "collected_at": "2026-10-06T17:15:48.732744",
-      "age_minutes": 73233,
+      "age_minutes": 73331,
       "freshness_status": "stale",
       "freshness_label": "Prices may be outdated — checked 50 days ago",
       "should_refresh": true,
@@ -58,24 +58,24 @@
           "requested_name": "1 pc McPops",
           "matched_name": "1 pc McPops",
           "quantity": 1,
-          "unit_price": 5,
-          "line_total": 5,
+          "unit_price": 5.0,
+          "line_total": 5.0,
           "available": true
         },
         {
           "requested_name": "3 pcs Chicken Tenders",
           "matched_name": "3 pcs Chicken Tenders",
           "quantity": 1,
-          "unit_price": 16,
-          "line_total": 16,
+          "unit_price": 16.0,
+          "line_total": 16.0,
           "available": true
         },
         {
           "requested_name": "3 pcs Chicken Tenders Large Meal",
           "matched_name": "3 pcs Chicken Tenders Large Meal",
           "quantity": 1,
-          "unit_price": 31,
-          "line_total": 31,
+          "unit_price": 31.0,
+          "line_total": 31.0,
           "available": true
         },
         {
@@ -92,24 +92,24 @@
           "requested_name": "1 pc McPops",
           "matched_name": "1 pc McPops",
           "quantity": 1,
-          "unit_price": 5,
-          "line_total": 5,
+          "unit_price": 5.0,
+          "line_total": 5.0,
           "available": true
         },
         {
           "requested_name": "3 pcs Chicken Tenders",
           "matched_name": "3 pcs Chicken Tenders",
           "quantity": 1,
-          "unit_price": 16,
-          "line_total": 16,
+          "unit_price": 16.0,
+          "line_total": 16.0,
           "available": true
         },
         {
           "requested_name": "3 pcs Chicken Tenders Large Meal",
           "matched_name": "3 pcs Chicken Tenders Large Meal",
           "quantity": 1,
-          "unit_price": 31,
-          "line_total": 31,
+          "unit_price": 31.0,
+          "line_total": 31.0,
           "available": true
         }
       ],
@@ -123,12 +123,27 @@
           "available": false
         }
       ],
-      "item_subtotal": 52,
-      "delivery_fee": 0,
+      "item_subtotal": 52.0,
+      "delivery_fee": 0.0,
+      "delivery_fee_status": "address_dependent",
       "service_fee": null,
+      "service_fee_estimate": 2.6,
+      "service_fee_basis": {
+        "rule": "5.00% of items subtotal before discounts, clamped to AED 0.90–4.50",
+        "rate": 0.05,
+        "minimum": 0.9,
+        "maximum": 4.5,
+        "source": "Observed by the author in the app on 2026-11-26",
+        "observed_on": "2026-11-26",
+        "verified": false,
+        "verification_status": "unverified",
+        "assumes_prepaid": true
+      },
+      "cash_handling_fee": null,
+      "cash_handling_fee_note": "No cash handling fee was reported; cash fees are excluded from totals.",
       "discount": null,
       "tax": null,
-      "known_total": 52,
+      "known_total": 52.0,
       "estimated_total": null,
       "total_status": "partial",
       "complete": false,
@@ -137,9 +152,9 @@
       "score_band": "ineligible",
       "component_scores": {
         "price": null,
-        "completeness": 0,
-        "freshness": 0,
-        "rating": 92,
+        "completeness": 0.0,
+        "freshness": 0.0,
+        "rating": 92.0,
         "eta": null,
         "fee_transparency": 33.33333333333333
       },
@@ -165,22 +180,7 @@
         "tax"
       ],
       "checkout_validation_evidence_exists": false,
-      "checkout_validation_sample_count": 0,
-      "delivery_fee_status": "address_dependent",
-      "service_fee_estimate": 2.6,
-      "service_fee_basis": {
-        "rule": "5% of items subtotal before discounts, clamped to AED 0.90?4.50",
-        "rate": 0.05,
-        "minimum": 0.9,
-        "maximum": 4.5,
-        "source": "User observation supplied 2026-11-26",
-        "observed_on": "2026-11-26",
-        "verified": false,
-        "verification_status": "unverified",
-        "assumes_prepaid": true
-      },
-      "cash_handling_fee": null,
-      "cash_handling_fee_note": "No cash handling fee was reported; cash fees are excluded from totals."
+      "checkout_validation_sample_count": 0
     },
     {
       "platform": "Noon Food",
@@ -191,7 +191,7 @@
       "snapshot_id": 74,
       "snapshot_location": "Dubai Silicon Oasis",
       "collected_at": "2026-10-06T17:15:04.254672",
-      "age_minutes": 73234,
+      "age_minutes": 73332,
       "freshness_status": "stale",
       "freshness_label": "Prices may be outdated — checked 50 days ago",
       "should_refresh": true,
@@ -200,32 +200,32 @@
           "requested_name": "1 pc McPops",
           "matched_name": "1 Pc Mcpops",
           "quantity": 1,
-          "unit_price": 5,
-          "line_total": 5,
+          "unit_price": 5.0,
+          "line_total": 5.0,
           "available": true
         },
         {
           "requested_name": "3 pcs Chicken Tenders",
           "matched_name": "3 Pcs Chicken Tenders",
           "quantity": 1,
-          "unit_price": 16,
-          "line_total": 16,
+          "unit_price": 16.0,
+          "line_total": 16.0,
           "available": true
         },
         {
           "requested_name": "3 pcs Chicken Tenders Large Meal",
           "matched_name": "3 Pcs Chicken Tenders Large Meal",
           "quantity": 1,
-          "unit_price": 31,
-          "line_total": 31,
+          "unit_price": 31.0,
+          "line_total": 31.0,
           "available": true
         },
         {
           "requested_name": "3 Pcs Hotcake Meal With Banana",
           "matched_name": "3 Pcs Hotcake Meal With Banana",
           "quantity": 1,
-          "unit_price": 24,
-          "line_total": 24,
+          "unit_price": 24.0,
+          "line_total": 24.0,
           "available": true
         }
       ],
@@ -234,42 +234,57 @@
           "requested_name": "1 pc McPops",
           "matched_name": "1 Pc Mcpops",
           "quantity": 1,
-          "unit_price": 5,
-          "line_total": 5,
+          "unit_price": 5.0,
+          "line_total": 5.0,
           "available": true
         },
         {
           "requested_name": "3 pcs Chicken Tenders",
           "matched_name": "3 Pcs Chicken Tenders",
           "quantity": 1,
-          "unit_price": 16,
-          "line_total": 16,
+          "unit_price": 16.0,
+          "line_total": 16.0,
           "available": true
         },
         {
           "requested_name": "3 pcs Chicken Tenders Large Meal",
           "matched_name": "3 Pcs Chicken Tenders Large Meal",
           "quantity": 1,
-          "unit_price": 31,
-          "line_total": 31,
+          "unit_price": 31.0,
+          "line_total": 31.0,
           "available": true
         },
         {
           "requested_name": "3 Pcs Hotcake Meal With Banana",
           "matched_name": "3 Pcs Hotcake Meal With Banana",
           "quantity": 1,
-          "unit_price": 24,
-          "line_total": 24,
+          "unit_price": 24.0,
+          "line_total": 24.0,
           "available": true
         }
       ],
       "missing_items": [],
-      "item_subtotal": 76,
-      "delivery_fee": 0,
+      "item_subtotal": 76.0,
+      "delivery_fee": 0.0,
+      "delivery_fee_status": "address_dependent",
       "service_fee": null,
+      "service_fee_estimate": 3.8,
+      "service_fee_basis": {
+        "rule": "5.00% of items subtotal before discounts, clamped to AED 1.90–4.90",
+        "rate": 0.05,
+        "minimum": 1.9,
+        "maximum": 4.9,
+        "source": "Observed by the author in the app on 2026-11-26",
+        "observed_on": "2026-11-26",
+        "verified": false,
+        "verification_status": "unverified",
+        "assumes_prepaid": true
+      },
+      "cash_handling_fee": 2.0,
+      "cash_handling_fee_note": "AED 2.00 applies only to cash payments and is excluded from totals and estimates.",
       "discount": null,
       "tax": null,
-      "known_total": 76,
+      "known_total": 76.0,
       "estimated_total": null,
       "total_status": "items_only",
       "complete": true,
@@ -278,10 +293,10 @@
       "score_band": "low",
       "component_scores": {
         "price": null,
-        "completeness": 100,
-        "freshness": 0,
-        "rating": 86,
-        "eta": 50,
+        "completeness": 100.0,
+        "freshness": 0.0,
+        "rating": 86.0,
+        "eta": 50.0,
         "fee_transparency": 33.33333333333333
       },
       "score_reasons": [
@@ -305,22 +320,7 @@
         "tax"
       ],
       "checkout_validation_evidence_exists": false,
-      "checkout_validation_sample_count": 0,
-      "delivery_fee_status": "address_dependent",
-      "service_fee_estimate": 3.8,
-      "service_fee_basis": {
-        "rule": "5% of items subtotal before discounts, clamped to AED 1.90?4.90",
-        "rate": 0.05,
-        "minimum": 1.9,
-        "maximum": 4.9,
-        "source": "User observation supplied 2026-11-26",
-        "observed_on": "2026-11-26",
-        "verified": false,
-        "verification_status": "unverified",
-        "assumes_prepaid": true
-      },
-      "cash_handling_fee": 2,
-      "cash_handling_fee_note": "AED 2.00 applies only to cash payments and is excluded from totals and estimates."
+      "checkout_validation_sample_count": 0
     }
   ],
   "cheapest_platform": "Noon Food",
