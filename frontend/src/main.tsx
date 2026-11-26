@@ -5,6 +5,7 @@ import './index.css'
 import App from './App.tsx'
 import Restaurants from './Restaurants.tsx'
 import Menu from './Menu.tsx'
+import Compare from './Compare.tsx'
 import { SelectionProvider } from './store/SelectionContext'
 import { BasketProvider } from './store/BasketContext'
 import { BasketPanel } from './store/BasketPanel'
@@ -18,6 +19,7 @@ createRoot(document.getElementById('root')!).render(
             <Route path="/" element={<App />} />
             <Route path="/restaurants" element={<Restaurants />} />
             <Route path="/menu" element={<Menu />} />
+            <Route path="/compare" element={<Compare />} />
           </Routes>
           <BasketPanel />
         </BasketProvider>
