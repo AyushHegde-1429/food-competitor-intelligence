@@ -1,0 +1,82 @@
+# Cartly case study
+
+## Scope and method
+
+This case study uses existing stored snapshots for configured Talabat and
+Noon Food restaurant menus in Dubai, UAE. The parity calculation uses the
+latest successful snapshot at each exact restaurant, country, city,
+location, and platform identity. It includes only basket-eligible menu
+items and compares normalized names; it does not infer a match from similar
+wording.
+
+The snapshot-history audit found 52 successful snapshots across 26
+restaurant/location/platform identities. Each identity had two successful
+snapshots, and all observed snapshots were collected on 2026-10-06. Thus the
+available history represents repeated collection on one date, not a
+multi-day time series.
+
+## Menu parity
+
+The eight exact restaurant/location pairs with successful snapshots from
+both platforms are:
+
+| Restaurant | Location | Shared / union | Exact parity |
+|---|---|---:|---:|
+| Jazeel | Dubai Silicon Oasis | 68 / 109 | 62.39% |
+| KFC | Dubai Silicon Oasis | 72 / 83 | 86.75% |
+| Laffah | Dubai Silicon Oasis | 179 / 179 | 100.00% |
+| McDonald's | Deira | 204 / 288 | 70.83% |
+| McDonald's | Dubai Silicon Oasis | 208 / 284 | 73.24% |
+| Nando's | Dubai Silicon Oasis | 98 / 113 | 86.73% |
+| Subway | Dubai Silicon Oasis | 168 / 178 | 94.38% |
+| Zaatar w Zeit | Dubai Silicon Oasis | 71 / 190 | 37.37% |
+| **Weighted total** | **8 paired identities** | **1,068 / 1,424** | **75.00%** |
+
+The figures are based on the latest successful snapshot for each platform
+and exact location identity. Locations represented on only one platform are
+not included in the paired total.
+
+## Matching decision
+
+A report-only formatting normalization audit over the same paired menus
+changed the aggregate from 1,068 / 1,424 to 1,071 / 1,421. That is three
+additional shared names, equivalent to 0.21% of the original union; the
+resulting normalized parity is 75.37%. The earlier proposal's acceptance
+gate was approximately 25% for formatting/encoding-only gains. The observed
+0.21% is below that gate, so the broader fuzzy matching layer remains
+shelved. These figures measure name overlap only; no fuzzy precision or
+recall has been established.
+
+## Fee observations
+
+For the latest successful snapshot of each restaurant/location/platform
+identity:
+
+| Platform | Delivery fee `NULL` | AED 0.00 | Positive | Service fee `NULL` |
+|---|---:|---:|---:|---:|
+| Talabat | 0 / 14 | 14 / 14 | 0 / 14 | 14 / 14 |
+| Noon Food | 0 / 12 | 7 / 12 | 5 / 12 | 12 / 12 |
+
+The five positive Noon Food delivery-fee values were AED 2.90, AED 3.90, or
+AED 4.90. The Talabat collector reads the source `deliveryFee` field, but
+its meaning has not been independently verified. Three later Talabat
+collection attempts returned HTTP 403 before payload data was available.
+Service fees were not present in the stored menu snapshots.
+
+## Checkout validation
+
+**Not yet completed.** The stored data does not establish how menu estimates
+compare with platform checkout totals. The recorded menu and fee observations
+must not be presented as checkout validation.
+
+## Results to add after Phase 4 validation
+
+> TODO: Add the number of baskets checked, validation date range, and
+> platforms covered from hand-recorded observations.
+
+> TODO: Add basket-level subtotal and checkout-total differences using the
+> validation sheet. Include the collection time, validation time, exact
+> address, and time of day for each observation.
+
+> TODO: Reassess fee behavior only with documented source or checkout
+> evidence. Do not interpret an unavailable fee as zero.

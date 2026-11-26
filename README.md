@@ -1,270 +1,187 @@
-# Cartly — Food Delivery Intelligence
+# Cartly
 
-Cartly is a Python-based historical intelligence layer for food-delivery market comparison. It preserves the existing FastAPI + SQLite structure and focuses on evidence-based intelligence rather than fake demand or speculative customer metrics.
+Cartly compares restaurant menu snapshots from Talabat and Noon Food in
+Dubai, UAE. It stores collection history, identifies exact-normalized menu
+overlap, and estimates basket costs from known menu prices and known cost
+components. It does not represent a platform checkout or promise that a menu
+snapshot is still current.
 
 ## Architecture
 
-- `main.py`: collection entry point and scheduler-ready runner
-- `database.py`: persistence, matching, historical intelligence, and reporting
-- `api.py`: FastAPI endpoints for analysis and operational workflows
-- `collectors/`: platform-specific collectors for Talabat and Noon Food
-- `configurations.py`: verified restaurant/platform/location catalog
-- `generate_report.py`: lightweight HTML restaurant parity report
-
-## Setup
-
-1. Create and activate the virtual environment.
-2. Install dependencies from `requirements.txt`.
-3. Run the app or collection commands from the project root.
-
-## Full collection command
-
-Daily full collection is supported through the existing configuration catalog:
-
-```bash
-python main.py --all
+```mermaid
+flowchart LR
+    Browser["React + TypeScript frontend"] -->|"HTTP API requests"| API["FastAPI API"]
+    API --> DB[("SQLite database")]
+    Scheduler["Sequential scheduler"] --> Collectors["Talabat / Noon Food collectors"]
+    Collectors --> Platforms["Platform endpoints"]
+    Collectors --> DB
+    DB --> Snapshots["Collection runs, snapshots, menu items"]
+    Snapshots --> Analytics["Parity, price history, basket comparison"]
+    Analytics --> API
 ```
 
-Single-restaurant collection remains supported:
+The scheduler and API share one SQLite database. Collection runs are
+sequential, use a per-host delay, and open a cooldown circuit after repeated
+HTTP 403/429 responses. The scheduler records failed or blocked attempts
+without replacing the last successful snapshot.
 
-```bash
-python main.py --platform "Talabat" --country "UAE" --city "Dubai" --restaurant "McDonald's" --location "Dubai Silicon Oasis"
-```
+## Data model
 
-## Scheduler guidance
+| Table | Purpose |
+|---|---|
+| `collection_runs` | Target identity, timing, outcome, error, and optional snapshot reference for each attempt |
+| `restaurant_snapshots` | Platform, restaurant, market/location, collection time, status, and recorded cost metadata |
+| `menu_items` | Item names, prices, availability, category, and source item IDs for a snapshot |
+| `item_prices` | Legacy price rows retained for compatibility |
+| `canonical_items`, `item_mappings` | Canonical item records and reviewed platform mappings |
+| `scheduler_heartbeat` | Most recent scheduler run summary |
+| `checkout_feedback`, `checkout_validations` | Feedback and explicitly recorded checkout-validation evidence |
+| `saved_baskets` | Saved basket inputs and comparison history |
 
-Use an OS scheduler for daily runs. For Windows Task Scheduler, schedule `python main.py --all` once per day. This keeps the project scheduler-ready without introducing a heavy dependency.
+Snapshots are append-oriented evidence. A failed collection does not rewrite
+an earlier snapshot. The API reports the state and timestamp of the relevant
+collection attempt instead of silently substituting an older menu.
 
-## Analysis and report commands
+## Matching and measured parity
 
-```bash
-python generate_report.py --restaurant "McDonald's" --country "UAE" --city "Dubai" --location "Dubai Silicon Oasis" --output "reports/mcdonalds.html"
-```
+Basket matching is exact-normalized, not fuzzy. The basket eligibility helper
+uses the item's normalized name and excludes rows with unknown, invalid, or
+non-positive prices, unavailable items, modifiers, and add-ons. Similar names
+are not treated as the same item unless their normalized keys are equal.
 
-Regenerate the production validation report from the populated database explicitly:
+The latest successful data audit found eight restaurant/location identities
+with snapshots from both platforms. Across those pairs there were 1,068
+shared eligible names in a union of 1,424 names: **75.00% weighted exact
+parity**. A separate report-only formatting normalization (NFKC, casefold,
+punctuation-to-space, ampersand expansion, whitespace collapse, and joining
+digit/letter spacing) yielded 1,071 shared names in a 1,421-name union:
+three additional shared names, or 0.21% of the original union. That measured
+formatting-only uplift is below the approximately 25% gate used when the
+proposed fuzzy layer was considered. The fuzzy layer therefore remains
+shelved; this does not establish precision or recall for semantic matches.
+
+| Restaurant | Location | Shared / union | Exact parity |
+|---|---|---:|---:|
+| Jazeel | Dubai Silicon Oasis | 68 / 109 | 62.39% |
+| KFC | Dubai Silicon Oasis | 72 / 83 | 86.75% |
+| Laffah | Dubai Silicon Oasis | 179 / 179 | 100.00% |
+| McDonald's | Deira | 204 / 288 | 70.83% |
+| McDonald's | Dubai Silicon Oasis | 208 / 284 | 73.24% |
+| Nando's | Dubai Silicon Oasis | 98 / 113 | 86.73% |
+| Subway | Dubai Silicon Oasis | 168 / 178 | 94.38% |
+| Zaatar w Zeit | Dubai Silicon Oasis | 71 / 190 | 37.37% |
+
+These are menu-parity observations from the stored snapshots, not a measured
+checkout success rate. The denominator is the union of eligible normalized
+names for each exact restaurant/market/location pair.
+
+## Freshness and cost estimates
+
+Cartly stores snapshots with their collection timestamps. Freshness labels
+are calculated from snapshot age; `GET /health/collection` also reports
+whether each platform's latest successful snapshot is older than twice the
+scheduler interval. A stale label is a warning about age, not a refresh or a
+claim that a platform has been checked at request time.
+
+Basket item subtotals are calculated from eligible menu prices and requested
+quantities. A known total includes only cost components that have values in
+the snapshot; unavailable fees, discounts, or tax remain unknown rather than
+being silently converted to zero. The comparison basis indicates whether
+known costs or item subtotals can be compared consistently. An estimated
+total is not a platform checkout total.
+
+Stored fee observations show why this distinction matters: among the latest
+successful snapshots, Talabat had a recorded delivery fee of AED 0.00 in 14
+of 14 platform/location records, while Noon Food had AED 0.00 in 7 of 12 and
+a positive recorded fee in 5 of 12. The meaning of Talabat's source
+`deliveryFee` value has not been independently established. Service fees
+were unavailable (`NULL`) in all 26 records.
+
+## Current scope and limitations
+
+- The configured market represented by the stored data is Dubai, UAE.
+- The two configured delivery platforms are Talabat and Noon Food.
+- Matching is exact-normalized; semantic or fuzzy matches are not asserted.
+- Snapshot data is historical evidence, not a live menu or checkout quote.
+- The latest snapshot date observed in the database audit was 2026-10-06.
+- Three Talabat collection requests for McDonald's, KFC, and Nando's at
+  Dubai Silicon Oasis returned HTTP 403. The Talabat access path remains
+  unresolved; the scheduler does not attempt to work around access blocks.
+- Checkout validation against platform receipts has not been completed.
+- SQLite allows one writer at a time. WAL and a busy timeout help readers and
+  the sequential scheduler coexist, but do not support multi-writer scaling.
+
+See [docs/collection_status.md](./docs/collection_status.md) for recent
+collection observations, [docs/methodology.md](./docs/methodology.md) for
+calculation details, and [docs/DEPLOY.md](./docs/DEPLOY.md) for deployment
+limits and setup.
+
+## Run locally
+
+### Backend API
+
+Use Python 3.11 or newer and install the backend dependencies:
 
 ```powershell
-python main.py --production-report --production-database "$HOME\food-competitor-intelligence\food_competitor.db" --production-report-output reports/cartly_production_validation.md
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+python -m uvicorn api:app --reload --host 127.0.0.1 --port 8000
 ```
 
-The report command opens the source database read-only, analyzes a temporary SQLite backup, and writes only the Markdown report.
+Set `CARTLY_DB_PATH` before starting the API to select a database file. If it
+is unset or empty, Cartly uses the relative `food_competitor.db` path. Set
+`CORS_ORIGINS` to a comma-separated list of allowed browser origins; an empty
+value disables cross-origin browser access. Data-writing API routes require
+`CARTLY_ADMIN_TOKEN`.
 
-## API coverage
+### Scheduler
 
-Key endpoints include:
+The scheduler requires `SCHEDULE_INTERVAL_MINUTES` to be at least 60; its
+default is 180 minutes. It collects targets sequentially, with a default
+five-second per-host minimum delay plus up to three seconds of jitter.
 
-- `/market-analysis`
-- `/data-quality`
-- `/health-report`
-- `/collection-health`
-- `/price-gap-analysis`
-- `/collection-runs`
-- `/item-matches`
-- `/item-matching/evaluation`
-- `POST /item-match-candidates/review`
-- `/item-match-candidates`
-- `/menu-parity`
-- `/price-history`
-- `/deal-intelligence`
-- `/competitive-price`
-- `/menu-intelligence`
-- `/cart/compare`
-- `/checkout-feedback`
-- `POST /checkout-validation`
-- `GET /checkout-validation`
-- `/saved-baskets`
-- `POST /saved-baskets/{basket_id}/compare`
-- `/restaurant-parity`
-- `/meta/locations`
-- `/meta/restaurants`
-- `/meta/summary`
-- `/menu`
-
-## Frontend API
-
-The JSON below is illustrative only; it is not live or seeded data.
-
-### Configuration
-
-`CARTLY_DB_PATH` selects the SQLite database. When unset or empty, Cartly uses the legacy relative `food_competitor.db` path. `CORS_ORIGINS` accepts comma-separated browser origins; whitespace and empty entries are ignored. With no origins configured, cross-origin access remains disabled. Credentials are enabled only when an explicit origin list is configured.
-
-### `GET /meta/locations`
-
-Returns distinct configured locations found in actual snapshot or collection-run records. Each entry has `country`, `city`, and the exact configured `location` identifier. Invalid/incomplete identities are omitted. An empty database returns `[]`.
-
-Illustrative success response:
-
-```json
-[
-	{"country": "UAE", "city": "Dubai", "location": "Dubai Silicon Oasis"}
-]
+```powershell
+python scheduler.py --once
+python scheduler.py --loop
 ```
 
-Illustrative empty response:
+After two consecutive 403/429 responses from a host, the scheduler marks
+remaining targets at that host as blocked for the default 12-hour cooldown.
+It continues with other hosts and does not retry the blocked host in the same
+run.
 
-```json
-[]
+### Frontend
+
+In another terminal:
+
+```powershell
+cd frontend
+npm install
+npm run dev
 ```
 
-### `GET /meta/restaurants`
+`VITE_API_BASE` defaults to `/api`; the Vite development proxy forwards API
+requests to the local backend. Set it to the API origin when building the
+frontend for a separately hosted API.
 
-Required query parameter: `location`. Optional filters: `country`, `city`. The location must exist in database records and match the configured catalog. Duplicate snapshots do not duplicate restaurant/platform identities.
+### Tests and build
 
-Each result contains `restaurant` (display name), `restaurant_id` (the identifier accepted by `/menu`), `platform`, `location`, `country`, and `city`.
+Run the backend tests with `pytest` installed in the active Python
+environment. Point the test run at a disposable database path:
 
-Missing `location` returns HTTP 422; an unknown location returns HTTP 404. If a location name matches multiple cities/countries, HTTP 400 asks for `city` and/or `country`; Cartly never chooses a match silently.
-
-Illustrative response:
-
-```json
-[
-	{
-		"restaurant": "McDonald's",
-		"restaurant_id": "McDonald's",
-		"platform": "Talabat",
-		"location": "Dubai Silicon Oasis",
-		"country": "UAE",
-		"city": "Dubai"
-	}
-]
+```powershell
+$env:CARTLY_DB_PATH = Join-Path $env:TEMP "cartly-test.sqlite"
+python -m pytest -q
+Remove-Item Env:CARTLY_DB_PATH
 ```
 
-### `GET /menu`
+Run frontend checks from `frontend`:
 
-Required: `restaurant`, `location`. Optional: `platform`, `q`, `limit` (default 50, range 1-100), and `country`/`city` to resolve an otherwise ambiguous location. The limit applies independently per platform. Search is a case-insensitive substring match on item names.
-
-Only the newest snapshot or collection attempt for the exact restaurant, platform, and configured location is considered. Closed, failed, empty, invalid, or missing current data returns no items and reports the state and `checked_at`; it never falls back to older prices. A stale but valid snapshot returns its real items with the existing freshness status/label and `should_refresh=true`. Unknown prices and availability remain `null`; invalid stored prices are not returned as valid prices. Invalid limits return HTTP 422; unknown location, restaurant, or unsupported platform returns HTTP 404; ambiguous location returns HTTP 400.
-
-Illustrative closed newest-snapshot response:
-
-```json
-{
-	"restaurant": "McDonald's",
-	"restaurant_id": "McDonald's",
-	"location": "Dubai Silicon Oasis",
-	"country": "UAE",
-	"city": "Dubai",
-	"q": null,
-	"limit": 50,
-	"limit_scope": "per_platform",
-	"platforms": [
-		{
-			"platform": "Talabat",
-			"restaurant": "McDonald's",
-			"location": "Dubai Silicon Oasis",
-			"status": "closed",
-			"available": false,
-			"snapshot_id": 123,
-			"checked_at": "2026-10-16T10:00:00+00:00",
-			"age_minutes": 5,
-			"freshness_status": "fresh",
-			"freshness_label": "Prices checked 5 min ago",
-			"should_refresh": true,
-			"invalid_item_count": 0,
-			"items_truncated": false,
-			"items": []
-		}
-	]
-}
+```powershell
+npm test
+npm run build
 ```
 
-Illustrative stale-but-valid item response (the values are examples, not current prices):
-
-```json
-{
-	"platform": "Talabat",
-	"restaurant": "McDonald's",
-	"location": "Dubai Silicon Oasis",
-	"status": "available",
-	"available": true,
-	"snapshot_id": 122,
-	"checked_at": "2026-10-14T10:00:00+00:00",
-	"freshness_status": "stale",
-	"should_refresh": true,
-	"items": [
-		{
-			"name": "Example item",
-			"price": null,
-			"price_status": "unknown",
-			"available": null,
-			"category": null,
-			"platform_item_id": null,
-			"platform": "Talabat",
-			"restaurant": "McDonald's",
-			"location": "Dubai Silicon Oasis",
-			"checked_at": "2026-10-14T10:00:00+00:00",
-			"status": "available",
-			"freshness_status": "stale",
-			"freshness_label": "Prices may be outdated — checked 2 days ago"
-		}
-	]
-}
-```
-
-Illustrative error response:
-
-```json
-{"detail": "Configured location not found"}
-```
-
-### `GET /meta/summary`
-
-Returns distinct configured location, platform, and restaurant counts, the latest run whose status is `success`, and a freshness distribution using the existing `fresh`, `recent`, `aging`, and `stale` thresholds. Attempts without a valid snapshot contribute to `unknown`; they do not become successful collection timestamps. Duplicate snapshots do not increase identity counts.
-
-Illustrative empty-database response:
-
-```json
-{
-	"locations": [],
-	"location_count": 0,
-	"platforms": [],
-	"platform_count": 0,
-	"restaurant_count": 0,
-	"latest_successful_collection_at": null,
-	"freshness_distribution": {"fresh": 0, "recent": 0, "aging": 0, "stale": 0, "unknown": 0}
-}
-```
-
-## Data pipeline
-
-The pipeline records snapshots, menu items, collection runs, canonical items, and deterministic item mappings. Unknown values remain `NULL` and are never fabricated.
-
-Evaluate item matching with a JSON file containing labeled pairs (`expected_match` must be a JSON boolean):
-
-```bash
-python main.py --evaluate-item-matches item_match_labels.json
-```
-
-The same dataset can be submitted as `{"pairs": [...]}` to `POST /item-matching/evaluation`. Evaluation predictions use exact normalized names only. `GET /item-match-candidates` returns deterministic suggestions for a specific restaurant, market, and location; suggestions are not mappings until explicitly confirmed through `POST /item-match-candidates/review`.
-
-## Intelligence layer
-
-The project supports:
-
-- collection logging and retry-friendly execution
-- exact normalized item matching
-- market and price-gap analysis
-- deal intelligence against historical observations
-- menu parity and basket comparison
-- trust feedback and saved-basket foundations
-- restaurant parity monitoring
-
-`POST /checkout-validation` records a real platform checkout observation separately from ordinary feedback. `GET /checkout-validation` calculates accuracy metrics only from records explicitly written through this validation route; with none present, it returns `no real checkout validations yet`. `/cart/compare` adds an evidence-based `trust` explanation while retaining its existing fields and Cartly Score values.
-
-`POST /saved-baskets/{basket_id}/compare` stores a comparison-history snapshot and reports detected changes against the prior comparison. Its first call returns `no_previous_comparison`; it does not send notifications.
-
-`GET /price-gap-analysis` requires restaurant, country, city, location, `platform_a`, and `platform_b`; optional `days` and `item_limit` bound the historical window and returned item details. It uses valid available menu prices joined by confirmed `exact_normalized` mappings only. Snapshot pairs must be within 24 hours. A platform winner is reported only with at least three comparable items and a strict majority cheaper count; otherwise it is `null`.
-
-`GET /collection-health` summarizes stored run outcomes and snapshot evidence, including per-platform/per-restaurant status, failure streaks, freshness, output counts, item-count drops, and configured platform coverage. `GET /health-report` combines those findings with `/data-quality` checks. Its status is `unhealthy` when any errors exist, `warning` when warnings exist and there are no errors, otherwise `healthy`; no numeric health score is fabricated. `total_checks` counts rule groups, not rows or findings.
-
-## Limitations
-
-This project does not claim:
-
-- fake demand or popularity
-- fake profitability
-- customer preference
-- live checkout accuracy without actual checkout data
-- automatic AI matching
-
-It also avoids cross-location or cross-restaurant mixing, and does not fabricate historical observations.
+The API's interactive documentation is available at `/docs` while the
+backend is running.
