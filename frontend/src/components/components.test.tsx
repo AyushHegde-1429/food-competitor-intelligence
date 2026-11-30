@@ -74,4 +74,33 @@ describe('foundation components', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Close sheet' }))
     expect(onClose).toHaveBeenCalledTimes(2)
   })
+
+  it('traps keyboard focus in the sheet and restores focus after closing', () => {
+    function Harness() {
+      const [open, setOpen] = useState(false)
+      return (
+        <>
+          <button type="button" onClick={() => setOpen(true)}>Open sheet</button>
+          <BottomSheet open={open} title="Basket" onClose={() => setOpen(false)}>
+            <button type="button">Apply</button>
+          </BottomSheet>
+        </>
+      )
+    }
+
+    render(<Harness />)
+    const trigger = screen.getByRole('button', { name: 'Open sheet' })
+    trigger.focus()
+    fireEvent.click(trigger)
+    const close = screen.getByRole('button', { name: 'Close sheet' })
+    const apply = screen.getByRole('button', { name: 'Apply' })
+    expect(document.activeElement).toBe(close)
+    fireEvent.keyDown(document, { key: 'Tab', shiftKey: true })
+    expect(document.activeElement).toBe(apply)
+    fireEvent.keyDown(document, { key: 'Tab' })
+    expect(document.activeElement).toBe(close)
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(trigger).toHaveFocus()
+  })
 })

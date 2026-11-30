@@ -186,12 +186,31 @@ button {
 .ui-state h2 { margin: 20px 0 8px; font-size: clamp(28px, 5vw, 40px); line-height: 1.1; }
 .ui-state p { color: #626458; line-height: 1.5; }
 .ui-empty-count { display: grid; min-height: 112px; place-content: center; border-radius: 24px; background: #efeee7; font-size: 48px; font-weight: 700; text-align: center; }
+.empty-basket-screen { display: grid; justify-items: center; }
+.empty-basket-screen .ui-state { width: min(100%, 560px); }
+.empty-basket-count { margin: 0 0 16px; font-weight: 700; }
+.empty-basket-steps { display: grid; gap: 10px; margin: 20px 0; padding: 0; list-style: none; }
+.empty-basket-steps li { display: flex; min-height: 48px; align-items: center; gap: 12px; }
+.empty-basket-steps li span { display: grid; width: 36px; height: 36px; flex: 0 0 auto; place-items: center; border-radius: 50%; background: #f5e642; font-weight: 700; }
+.comparison-loading { max-width: 760px; margin: 24px auto; }
+.comparison-loading h2 { margin: 0 0 16px; font-size: 1.35rem; }
+.comparison-loading__cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.comparison-loading__card { display: grid; align-content: start; gap: 16px; min-height: 220px; padding: 20px; border: 1px solid #deddd4; border-radius: 20px; background: #fff; }
+.ui-skeleton--short { width: 36%; height: 24px; }
+.ui-skeleton--medium { width: 68%; }
+.ui-error-state { border: 1px solid #deddd4; animation: state-enter 180ms ease-out both; }
+.ui-empty-state { animation: state-enter 180ms ease-out both; }
+@keyframes state-enter { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
 .ui-error-icon { display: grid; width: 56px; height: 56px; place-items: center; border-radius: 50%; background: #efeee7; font-size: 28px; font-weight: 700; }
 .freshness-chip { display: grid; gap: 4px; padding: 12px 16px; border-radius: 12px; background: #efeee7; color: #171816; }
 .freshness-chip span { color: #626458; font-size: 0.9rem; }
 .freshness-chip--aging { background: #efeee7; }
 .ui-sheet-backdrop { position: fixed; z-index: 20; inset: 0; display: flex; align-items: end; justify-content: center; background: rgb(23 24 22 / 40%); }
 .ui-bottom-sheet { width: min(100%, 560px); max-height: min(80vh, 720px); overflow: auto; padding: 24px; border-radius: 20px 20px 0 0; background: #f7f6f0; }
+.ui-sheet-backdrop { animation: backdrop-enter 180ms ease-out both; }
+.ui-bottom-sheet { animation: sheet-enter 180ms ease-out both; }
+@keyframes backdrop-enter { from { opacity: 0; } to { opacity: 1; } }
+@keyframes sheet-enter { from { opacity: 0.8; transform: translateY(16px); } to { opacity: 1; transform: translateY(0); } }
 .ui-bottom-sheet header { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .ui-bottom-sheet h2 { margin: 0; }
 .design-preview { max-width: 960px; }
@@ -205,6 +224,9 @@ button {
 
 @media (max-width: 640px) {
   main { width: min(100% - 32px, 720px); margin: 28px auto; }
+  .comparison-loading { margin: 20px 0; }
+  .comparison-loading__cards { grid-template-columns: 1fr; }
+  .comparison-loading__card { min-height: 180px; }
   .comparison-platform-card { padding: 16px; }
   .comparison-costs div { align-items: start; }
   .comparison-costs dd { max-width: 60%; }

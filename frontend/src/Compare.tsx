@@ -18,6 +18,29 @@ import { useBasket, normalizeBasketName } from './store/BasketContext'
 import { useSelection } from './store/SelectionContext'
 import { relativeTime } from './utils'
 import { PlatformMark } from './components/PlatformMark'
+import { EmptyState } from './components/EmptyState'
+import { ErrorState } from './components/ErrorState'
+import { Skeleton } from './components/Skeleton'
+import { Button } from './components/Button'
+
+function ComparisonLoadingState() {
+  return (
+    <section className="comparison-loading" role="status" aria-label="Checking item prices">
+      <h2>Checking item prices...</h2>
+      <div className="comparison-loading__cards" aria-hidden="true">
+        {[0, 1].map((card) => (
+          <article className="comparison-loading__card" key={card}>
+            <Skeleton className="ui-skeleton--short" />
+            <Skeleton className="ui-skeleton--medium" />
+            <Skeleton />
+            <Skeleton className="ui-skeleton--medium" />
+            <Skeleton />
+          </article>
+        ))}
+      </div>
+    </section>
+  )
+}
 
 function assertNever(value: never): never {
   throw new Error(`Unexpected comparison value: ${String(value)}`)
@@ -406,13 +429,25 @@ export function Compare() {
 
   if (items.length === 0) {
     return (
-      <main>
+      <main className="compare-page compare-empty-page">
         <header>
           <p className="eyebrow">Cartly</p>
           <h1>Compare basket</h1>
         </header>
-        <p className="empty-state">Your basket is empty.</p>
-        <Link to="/menu">Back to menu</Link>
+        <div className="empty-basket-screen" role="region" aria-label="Empty basket">
+          <EmptyState
+            title="Your basket is waiting"
+            description="Add menu items to compare their item prices and see fees separately."
+          >
+            <p className="empty-basket-count">0 items in your basket</p>
+            <ol className="empty-basket-steps">
+              <li><span>01</span>Choose your area</li>
+              <li><span>02</span>Pick a restaurant</li>
+              <li><span>03</span>Add items to compare</li>
+            </ol>
+            <Link className="ui-button ui-button--primary" to="/">Start exploring</Link>
+          </EmptyState>
+        </div>
       </main>
     )
   }
@@ -467,12 +502,11 @@ export function Compare() {
         </nav>
       </header>
 
-      {loading ? <p role="status">Comparing your basket…</p> : null}
+      {loading ? <ComparisonLoadingState /> : null}
       {error ? (
-        <div className="error-panel" role="alert">
-          <p>{error}</p>
-          <button type="button" onClick={() => requestAgain(activeItems)}>Retry</button>
-        </div>
+        <ErrorState title="Prices couldn't load" description={error}>
+          <Button onClick={() => requestAgain(activeItems)}>Retry</Button>
+        </ErrorState>
       ) : null}
 
       {!loading && !error && response ? (

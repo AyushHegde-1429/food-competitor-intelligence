@@ -6,7 +6,6 @@ import { Chip } from './Chip'
 import { EmptyState } from './EmptyState'
 import { ErrorState } from './ErrorState'
 import { FreshnessChip } from './FreshnessChip'
-import { IndependenceFooter } from './IndependenceFooter'
 import { PlatformCard } from './PlatformCard'
 import { PlatformMark } from './PlatformMark'
 import { Skeleton } from './Skeleton'
@@ -71,7 +70,6 @@ function DesignPreview() {
           <Button onClick={() => setSheetOpen(false)}>Done</Button>
         </BottomSheet>
       </section>
-      <IndependenceFooter />
     </main>
   )
 }

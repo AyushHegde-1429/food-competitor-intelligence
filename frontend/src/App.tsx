@@ -81,7 +81,7 @@ function App() {
   return (
     <main className="discover-home">
       <header className="discover-hero">
-        <h1>Same meal.<br />Smarter total.</h1>
+        <h1>Compare item prices.</h1>
         <p className="discover-subtitle">Same basket. Both platforms. Fees shown where known.</p>
         {summary ? (
           <p className="summary-line">

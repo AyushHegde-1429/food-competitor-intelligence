@@ -273,10 +273,21 @@ describe('comparison errors', () => {
   it('shows network failure with retry', async () => {
     mockApiPost.mockRejectedValueOnce(new Error('offline'))
     mockApiPost.mockResolvedValueOnce(realCompleteFixture)
-    renderCompare()
+    const { container } = renderCompare()
     expect(await screen.findByText(/Network failure/)).toBeInTheDocument()
+    expect(screen.getByText("Prices couldn't load")).toBeInTheDocument()
+    expect(container.querySelector('.ui-error-icon')).toHaveTextContent('!')
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     await screen.findByText('Same price on items')
+  })
+
+  it('shows the checking-item-prices skeleton while a comparison is pending', async () => {
+    mockApiPost.mockReturnValue(new Promise<BasketComparisonResponse>(() => {}))
+    const { container } = renderCompare()
+    const loading = await screen.findByRole('status', { name: 'Checking item prices' })
+    expect(loading).toHaveTextContent('Checking item prices...')
+    expect(container.querySelectorAll('.comparison-loading__card')).toHaveLength(2)
+    expect(container.querySelectorAll('.comparison-loading__card .ui-skeleton').length).toBeGreaterThanOrEqual(8)
   })
 })
 
@@ -525,8 +536,10 @@ describe('comparison results', () => {
 
   it('shows the empty-basket state without making an API request', async () => {
     renderCompare([])
-    expect(screen.getByText('Your basket is empty.')).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'Back to menu' })).toHaveAttribute('href', '/menu')
+    expect(screen.getByRole('heading', { name: 'Your basket is waiting' })).toBeInTheDocument()
+    expect(screen.getByText('0 items in your basket')).toBeInTheDocument()
+    expect(screen.getAllByRole('listitem')).toHaveLength(3)
+    expect(screen.getByRole('link', { name: 'Start exploring' })).toHaveAttribute('href', '/')
     expect(mockApiPost).not.toHaveBeenCalled()
   })
 })
