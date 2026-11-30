@@ -5,7 +5,7 @@ import re
 import sqlite3
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from statistics import median
 from typing import Any, Callable
 
@@ -3649,6 +3649,16 @@ def compare_basket(
                 platform,
                 subtotal if available else None,
             )
+            items_plus_service_fee_estimate = (
+                float(
+                    (subtotal + Decimal(str(estimated_service_fee))).quantize(
+                        Decimal("0.01"),
+                        rounding=ROUND_HALF_UP,
+                    )
+                )
+                if complete and estimated_service_fee is not None
+                else None
+            )
             platform_cash_fee, cash_fee_note = cash_handling_fee(platform)
             validation_sample_count = _count_real_checkout_validations(
                 conn, restaurant=restaurant, country=country, city=city,
@@ -3698,6 +3708,11 @@ def compare_basket(
                 "service_fee": float(service_fee) if service_fee is not None else None,
                 "service_fee_estimate": estimated_service_fee,
                 "service_fee_basis": service_fee_basis(platform),
+                "items_plus_service_fee_estimate": items_plus_service_fee_estimate,
+                "items_plus_service_fee_estimate_basis": (
+                    "Item subtotal plus unverified service-fee estimate; "
+                    "excludes delivery, tax, and cash handling fees."
+                ),
                 "cash_handling_fee": platform_cash_fee,
                 "cash_handling_fee_note": cash_fee_note,
                 "discount": float(discount) if discount is not None else None,

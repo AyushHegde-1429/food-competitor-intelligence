@@ -310,6 +310,8 @@ class BasketPlatformResult(BaseModel):
     service_fee: float | None
     service_fee_estimate: float | None
     service_fee_basis: BasketServiceFeeBasis
+    items_plus_service_fee_estimate: float | None
+    items_plus_service_fee_estimate_basis: str
     cash_handling_fee: float | None
     cash_handling_fee_note: str
     discount: float | None

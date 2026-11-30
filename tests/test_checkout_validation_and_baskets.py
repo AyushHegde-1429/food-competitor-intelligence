@@ -489,6 +489,11 @@ class CheckoutValidationAndBasketTests(unittest.TestCase):
         for result in (talabat, noon):
             self.assertEqual(result["delivery_fee_status"], "address_dependent")
             self.assertEqual(result["delivery_fee"], 5.0)
+            self.assertEqual(
+                result["items_plus_service_fee_estimate_basis"],
+                "Item subtotal plus unverified service-fee estimate; "
+                "excludes delivery, tax, and cash handling fees.",
+            )
             self.assertIn("delivery_fee", result["unknown_cost_components"])
             self.assertEqual(
                 result["known_total"],
@@ -499,11 +504,74 @@ class CheckoutValidationAndBasketTests(unittest.TestCase):
             self.assertTrue(result["service_fee_basis"]["assumes_prepaid"])
         self.assertEqual(talabat["service_fee_estimate"], 0.90)
         self.assertEqual(noon["service_fee_estimate"], 1.90)
+        self.assertEqual(talabat["items_plus_service_fee_estimate"], 10.90)
+        self.assertEqual(noon["items_plus_service_fee_estimate"], 13.90)
         self.assertIsNone(talabat["cash_handling_fee"])
         self.assertEqual(noon["cash_handling_fee"], 2.0)
         self.assertIn("cash payments", noon["cash_handling_fee_note"])
         self.assertNotEqual(talabat["known_total"], talabat["item_subtotal"] + talabat["service_fee_estimate"])
         self.assertNotEqual(noon["known_total"], noon["item_subtotal"] + noon["service_fee_estimate"])
+
+    def test_cart_compare_items_plus_service_fee_estimate_is_null_for_incomplete_baskets(self):
+        self._seed_two_platforms()
+        with TestClient(api.app, headers={"X-Admin-Token": "test-admin-token"}) as client:
+            response = client.post("/cart/compare", json={
+                "restaurant": self.restaurant, "country": self.country, "city": self.city,
+                "location": self.location,
+                "items": [
+                    {"name": "Burger", "quantity": 1},
+                    {"name": "Missing Basket Item", "quantity": 1},
+                ],
+            })
+        self.assertEqual(response.status_code, 200, response.text)
+        for result in response.json()["platforms"]:
+            self.assertFalse(result["complete"])
+            self.assertIsNotNone(result["service_fee_estimate"])
+            self.assertIsNone(result["items_plus_service_fee_estimate"])
+
+    def test_cart_compare_items_plus_service_fee_estimate_is_null_when_estimate_is_unavailable(self):
+        self._seed_two_platforms()
+        with patch("fee_rules.estimate_service_fee", return_value=None):
+            with TestClient(api.app, headers={"X-Admin-Token": "test-admin-token"}) as client:
+                response = client.post("/cart/compare", json={
+                    "restaurant": self.restaurant, "country": self.country, "city": self.city,
+                    "location": self.location, "items": [{"name": "Burger", "quantity": 1}],
+                })
+        self.assertEqual(response.status_code, 200, response.text)
+        for result in response.json()["platforms"]:
+            self.assertTrue(result["complete"])
+            self.assertIsNone(result["service_fee_estimate"])
+            self.assertIsNone(result["items_plus_service_fee_estimate"])
+
+    def test_cart_compare_items_plus_service_fee_estimate_rounds_platform_boundaries(self):
+        boundary_cases = (
+            ("Talabat", 17.99, 18.89),
+            ("Talabat", 18.00, 18.90),
+            ("Talabat", 52.00, 54.60),
+            ("Noon Food", 37.99, 39.89),
+            ("Noon Food", 38.00, 39.90),
+            ("Noon Food", 52.00, 54.60),
+        )
+        for index, (platform, subtotal, expected) in enumerate(boundary_cases):
+            with self.subTest(platform=platform, subtotal=subtotal):
+                collected_at = (self.now + timedelta(seconds=index)).isoformat()
+                for current_platform in ("Talabat", "Noon Food"):
+                    self._save_snapshot(
+                        platform=current_platform,
+                        prices=[("Burger", subtotal, True)],
+                        collected_at=collected_at,
+                    )
+                with TestClient(api.app, headers={"X-Admin-Token": "test-admin-token"}) as client:
+                    response = client.post("/cart/compare", json={
+                        "restaurant": self.restaurant, "country": self.country, "city": self.city,
+                        "location": self.location, "items": [{"name": "Burger", "quantity": 1}],
+                    })
+                self.assertEqual(response.status_code, 200, response.text)
+                result = next(
+                    row for row in response.json()["platforms"] if row["platform"] == platform
+                )
+                self.assertEqual(result["item_subtotal"], subtotal)
+                self.assertEqual(result["items_plus_service_fee_estimate"], expected)
 
 
 if __name__ == "__main__":
