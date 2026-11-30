@@ -57,6 +57,25 @@ class AnalyticsTests(unittest.TestCase):
         )
         return snapshot_id
 
+    def _save_legacy_snapshot(self, platform, items, collected_at):
+        return database.save_data(
+            {
+                "platform": platform,
+                "country": "UAE",
+                "city": "Dubai",
+                "restaurant": "Analytics Cafe",
+                "location": "Marina",
+                "rating": None,
+                "delivery_fee_aed": None,
+                "service_fee_aed": None,
+                "discount_aed": None,
+                "eta_minutes": None,
+                "collected_at": collected_at,
+                "items": [],
+                "menu_items": items,
+            }
+        )
+
     def test_exact_normalized_parity_counts_and_unique_union(self):
         result = analytics.calculate_menu_parity(
             ["Burger", "  French   Fries ", "Burger"],
@@ -210,6 +229,50 @@ class AnalyticsTests(unittest.TestCase):
         self.assertEqual(volatility_path.name, "price_volatility.csv")
         self.assertIn("matched_count", parity_path.read_text(encoding="utf-8"))
         self.assertIn("insufficient_history", volatility_path.read_text(encoding="utf-8"))
+
+    def test_legacy_snapshots_are_opt_in_and_labeled_in_exports(self):
+        linked_snapshot_id = self._save_platform_snapshot(
+            "Noon Food",
+            [{"name": "Linked item", "price_aed": 10, "available": True}],
+        )
+        legacy_snapshot_id = self._save_legacy_snapshot(
+            "Noon Food",
+            [{"name": "Legacy item", "price_aed": 12, "available": True}],
+            "2026-01-02T12:00:00+00:00",
+        )
+        conn = database.connect_database()
+        try:
+            normal = analytics._latest_successful_snapshot_ids(conn)
+            including_legacy = analytics._latest_successful_snapshot_ids(
+                conn, include_legacy=True
+            )
+            identity = ("Analytics Cafe", "UAE", "Dubai", "Marina")
+            self.assertEqual(normal[identity]["Noon Food"], linked_snapshot_id)
+            self.assertEqual(
+                including_legacy[identity]["Noon Food"], legacy_snapshot_id
+            )
+            self.assertEqual(len(analytics._export_volatility(conn)), 1)
+            self.assertEqual(
+                len(analytics._export_volatility(conn, include_legacy=True)), 2
+            )
+        finally:
+            conn.close()
+
+        output_dir = Path(self.temp_dir.name) / "legacy-reports"
+        parity_path, volatility_path = analytics.export_analytics(
+            database_path=database.DB_NAME,
+            output_dir=output_dir,
+            include_legacy=True,
+        )
+        self.assertEqual(parity_path.name, "menu_parity_including_legacy.csv")
+        self.assertEqual(
+            volatility_path.name, "price_volatility_including_legacy.csv"
+        )
+        for path in (parity_path, volatility_path):
+            self.assertIn(
+                "includes legacy snapshots without run records",
+                path.read_text(encoding="utf-8"),
+            )
 
 
 if __name__ == "__main__":

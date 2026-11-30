@@ -131,16 +131,36 @@ def _eligible_names(
 
 
 def _latest_successful_snapshot_ids(
-    conn: sqlite3.Connection,
+    conn: sqlite3.Connection, *, include_legacy: bool = False,
 ) -> dict[tuple[str, str, str, str], dict[str, int]]:
+    legacy_query = """
+        UNION ALL
+        SELECT s.id, s.restaurant, s.country, s.city,
+               COALESCE(s.location, '') AS location, s.platform,
+               s.collected_at AS snapshot_order
+        FROM restaurant_snapshots s
+        WHERE NOT EXISTS (
+            SELECT 1 FROM collection_runs r WHERE r.snapshot_id = s.id
+        )
+    """ if include_legacy else ""
+    run_order = (
+        "COALESCE(r.completed_at, r.started_at, s.collected_at)"
+        if include_legacy
+        else "COALESCE(r.completed_at, r.started_at)"
+    )
     rows = conn.execute(
-        """
-        SELECT s.id, s.restaurant, s.country, s.city, COALESCE(s.location, '') AS location,
-               s.platform
-        FROM collection_runs r
-        JOIN restaurant_snapshots s ON s.id = r.snapshot_id
-        WHERE LOWER(r.status) = 'success'
-        ORDER BY COALESCE(r.completed_at, r.started_at) DESC, s.id DESC
+        f"""
+        SELECT snapshot_id, restaurant, country, city, location, platform
+        FROM (
+            SELECT s.id AS snapshot_id, s.restaurant, s.country, s.city,
+                   COALESCE(s.location, '') AS location, s.platform,
+                   {run_order} AS snapshot_order
+            FROM collection_runs r
+            JOIN restaurant_snapshots s ON s.id = r.snapshot_id
+            WHERE LOWER(r.status) = 'success'
+            {legacy_query}
+        )
+        ORDER BY snapshot_order DESC, snapshot_id DESC
         """
     ).fetchall()
     result: dict[tuple[str, str, str, str], dict[str, int]] = {}
@@ -179,10 +199,14 @@ def get_menu_parity(
         conn.close()
 
 
-def _export_parity(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+def _export_parity(
+    conn: sqlite3.Connection, *, include_legacy: bool = False,
+) -> list[dict[str, Any]]:
     rows = []
     for (restaurant, country, city, location), snapshots in sorted(
-        _latest_successful_snapshot_ids(conn).items()
+        _latest_successful_snapshot_ids(
+            conn, include_legacy=include_legacy
+        ).items()
     ):
         talabat_items = _eligible_names(conn, snapshots.get("Talabat"))
         noon_items = _eligible_names(conn, snapshots.get("Noon Food"))
@@ -200,15 +224,23 @@ def _export_parity(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     return rows
 
 
-def _export_volatility(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+def _export_volatility(
+    conn: sqlite3.Connection, *, include_legacy: bool = False,
+) -> list[dict[str, Any]]:
+    if include_legacy:
+        run_filter = "(LOWER(r.status) = 'success' OR r.snapshot_id IS NULL)"
+        run_join = "LEFT JOIN collection_runs r ON s.id = r.snapshot_id"
+    else:
+        run_filter = "LOWER(r.status) = 'success'"
+        run_join = "JOIN collection_runs r ON s.id = r.snapshot_id"
     rows = conn.execute(
-        """
+        f"""
         SELECT s.id, s.restaurant, s.country, s.city, COALESCE(s.location, '') AS location,
                s.platform, m.item_name, m.price_aed, s.collected_at
-        FROM collection_runs r
-        JOIN restaurant_snapshots s ON s.id = r.snapshot_id
+        FROM restaurant_snapshots s
+        {run_join}
         JOIN menu_items m ON m.snapshot_id = s.id
-        WHERE LOWER(r.status) = 'success'
+        WHERE {run_filter}
           AND typeof(m.price_aed) IN ('integer', 'real')
           AND m.price_aed > 0
         ORDER BY s.restaurant, s.country, s.city, location, s.platform,
@@ -248,21 +280,36 @@ def _export_volatility(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     return output
 
 
-def export_analytics(*, database_path: str | Path, output_dir: str | Path) -> tuple[Path, Path]:
+def export_analytics(
+    *,
+    database_path: str | Path,
+    output_dir: str | Path,
+    include_legacy: bool = False,
+) -> tuple[Path, Path]:
     db_path = Path(database_path)
     target_dir = Path(output_dir)
     target_dir.mkdir(parents=True, exist_ok=True)
-    parity_path = target_dir / "menu_parity.csv"
-    volatility_path = target_dir / "price_volatility.csv"
+    suffix = "_including_legacy" if include_legacy else ""
+    parity_path = target_dir / f"menu_parity{suffix}.csv"
+    volatility_path = target_dir / f"price_volatility{suffix}.csv"
     conn = _readonly_connection(db_path)
     try:
+        history_scope = (
+            "includes legacy snapshots without run records"
+            if include_legacy
+            else "successful snapshots with collection-run records"
+        )
         _write_csv(
             parity_path,
             (
                 "restaurant", "country", "city", "location", "matched_count",
                 "union_count", "parity_rate", "talabat_only_count", "noon_only_count",
+                "history_scope",
             ),
-            _export_parity(conn),
+            [
+                {**row, "history_scope": history_scope}
+                for row in _export_parity(conn, include_legacy=include_legacy)
+            ],
         )
         _write_csv(
             volatility_path,
@@ -270,8 +317,12 @@ def export_analytics(*, database_path: str | Path, output_dir: str | Path) -> tu
                 "restaurant", "country", "city", "location", "platform", "item",
                 "status", "snapshot_count", "span_days", "coefficient_of_variation",
                 "minimum_price", "maximum_price", "minimum_change", "maximum_change",
+                "history_scope",
             ),
-            _export_volatility(conn),
+            [
+                {**row, "history_scope": history_scope}
+                for row in _export_volatility(conn, include_legacy=include_legacy)
+            ],
         )
     finally:
         conn.close()
@@ -289,6 +340,11 @@ def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Export read-only menu analytics to CSV")
     parser.add_argument("--db", type=Path, default=Path(database.DB_NAME))
     parser.add_argument("--output-dir", type=Path, default=Path("reports"))
+    parser.add_argument(
+        "--include-legacy",
+        action="store_true",
+        help="Include snapshots without collection-run records; default excludes them.",
+    )
     return parser.parse_args()
 
 
@@ -298,11 +354,14 @@ def main() -> int:
         parity_path, volatility_path = export_analytics(
             database_path=args.db,
             output_dir=args.output_dir,
+            include_legacy=args.include_legacy,
         )
     except (OSError, sqlite3.Error, ValueError) as exc:
         print(f"Analytics export failed: {exc}")
         return 1
     print(f"Wrote {parity_path} and {volatility_path}")
+    if args.include_legacy:
+        print("Results include legacy snapshots without run records.")
     return 0
 
 
