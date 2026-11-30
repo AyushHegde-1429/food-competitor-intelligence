@@ -88,6 +88,18 @@ export interface MetaSummaryResponse {
   }
 }
 
+export interface MenuParityAnalyticsResponse {
+  restaurant: string
+  country: string
+  city: string
+  location: string
+  matched_count: number
+  union_count: number
+  parity_rate: number
+  talabat_only_count: number
+  noon_only_count: number
+}
+
 export type BasketPlatformStatus = 'unavailable' | 'complete' | 'partial'
 export type BasketCurrentAvailability =
   | 'available'

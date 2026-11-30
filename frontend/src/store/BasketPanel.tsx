@@ -1,10 +1,13 @@
-import { useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { useBasket } from './BasketContext'
 
 export function BasketPanel() {
   const { items, notice, setQuantity, removeItem, clearBasket } = useBasket()
+  const route = useLocation()
   const navigate = useNavigate()
   const itemCount = items.reduce((total, item) => total + item.quantity, 0)
+
+  if (route.pathname !== '/menu') return null
 
   return (
     <aside className="basket-panel" aria-label="Basket">

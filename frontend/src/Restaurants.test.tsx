@@ -61,8 +61,57 @@ describe('Restaurants', () => {
     ] as never)
     renderScreen()
     expect(await screen.findByText('McDonald\'s')).toBeInTheDocument()
-    expect(screen.getByText('Platforms: Noon Food, Talabat')).toBeInTheDocument()
+    expect(screen.getAllByText('Talabat').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('Noon Food').length).toBeGreaterThan(0)
     expect(screen.getByText('Only on Talabat, comparison not possible')).toBeInTheDocument()
+  })
+
+  it('searches restaurant names and filters by available platform', async () => {
+    mockApiGet.mockResolvedValue([
+      { restaurant: 'McDonald\'s', restaurant_id: 'McDonald\'s', platform: 'Talabat', location: 'Dubai Silicon Oasis', country: 'UAE', city: 'Dubai', handoff_url: null },
+      { restaurant: 'McDonald\'s', restaurant_id: 'McDonald\'s', platform: 'Noon Food', location: 'Dubai Silicon Oasis', country: 'UAE', city: 'Dubai', handoff_url: null },
+      { restaurant: 'Jazeel', restaurant_id: 'Jazeel', platform: 'Talabat', location: 'Dubai Silicon Oasis', country: 'UAE', city: 'Dubai', handoff_url: null },
+    ] as never)
+    renderScreen()
+    expect(await screen.findByText("McDonald's")).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Noon Food' }))
+    expect(screen.getByText("McDonald's")).toBeInTheDocument()
+    expect(screen.queryByText('Jazeel')).not.toBeInTheDocument()
+    await userEvent.type(screen.getByRole('searchbox', { name: 'Search restaurants' }), 'not found')
+    expect(screen.getByText('No restaurants match this search.')).toBeInTheDocument()
+  })
+
+  it('shows menu match only when a parity response contains a non-empty pair', async () => {
+    mockApiGet.mockImplementation(async (path: string) => {
+      if (path.startsWith('/meta/restaurants')) return [
+        { restaurant: 'McDonald\'s', restaurant_id: 'McDonald\'s', platform: 'Talabat', location: 'Dubai Silicon Oasis', country: 'UAE', city: 'Dubai', handoff_url: null },
+        { restaurant: 'McDonald\'s', restaurant_id: 'McDonald\'s', platform: 'Noon Food', location: 'Dubai Silicon Oasis', country: 'UAE', city: 'Dubai', handoff_url: null },
+      ] as never
+      return {
+        restaurant: "McDonald's", country: 'UAE', city: 'Dubai', location: 'Dubai Silicon Oasis',
+        matched_count: 70, union_count: 100, parity_rate: 0.7,
+        talabat_only_count: 20, noon_only_count: 10,
+      } as never
+    })
+    renderScreen()
+    expect(await screen.findByText('Menu match 70%')).toBeInTheDocument()
+  })
+
+  it('hides parity if analytics has no matched menu pair', async () => {
+    mockApiGet.mockImplementation(async (path: string) => {
+      if (path.startsWith('/meta/restaurants')) return [
+        { restaurant: 'McDonald\'s', restaurant_id: 'McDonald\'s', platform: 'Talabat', location: 'Dubai Silicon Oasis', country: 'UAE', city: 'Dubai', handoff_url: null },
+        { restaurant: 'McDonald\'s', restaurant_id: 'McDonald\'s', platform: 'Noon Food', location: 'Dubai Silicon Oasis', country: 'UAE', city: 'Dubai', handoff_url: null },
+      ] as never
+      return {
+        restaurant: "McDonald's", country: 'UAE', city: 'Dubai', location: 'Dubai Silicon Oasis',
+        matched_count: 0, union_count: 5, parity_rate: 0,
+        talabat_only_count: 5, noon_only_count: 0,
+      } as never
+    })
+    renderScreen()
+    expect(await screen.findByText("McDonald's")).toBeInTheDocument()
+    expect(screen.queryByText(/Menu match/)).not.toBeInTheDocument()
   })
 
   it('stores platform handoff URLs with the selected restaurant', async () => {
@@ -94,7 +143,7 @@ describe('Restaurants', () => {
   it('restores location values from URL params', async () => {
     mockApiGet.mockResolvedValue([] as never)
     renderScreen('/restaurants?country=UAE&city=Dubai&location=Dubai%20Silicon%20Oasis')
-    expect(await screen.findByText('UAE / Dubai / Dubai Silicon Oasis')).toBeInTheDocument()
+    expect(await screen.findByText('UAE · Dubai · Dubai Silicon Oasis')).toBeInTheDocument()
   })
 
   it('maps missing query params to 422 state', async () => {

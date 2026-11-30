@@ -29,7 +29,7 @@ function Harness() {
 
 function renderBasket() {
   return render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={['/menu']}>
       <SelectionProvider>
         <BasketProvider><Harness /></BasketProvider>
       </SelectionProvider>

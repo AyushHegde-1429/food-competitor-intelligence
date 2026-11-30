@@ -11,12 +11,14 @@ import { BasketProvider } from './store/BasketContext'
 import { BasketPanel } from './store/BasketPanel'
 import DesignPreview from './components/DesignPreview'
 import { IndependenceFooter } from './components/IndependenceFooter'
+import { SiteHeader } from './components/SiteHeader'
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <BrowserRouter>
       <SelectionProvider>
         <BasketProvider>
+          <SiteHeader />
           <Routes>
             <Route path="/" element={<App />} />
             <Route path="/restaurants" element={<Restaurants />} />

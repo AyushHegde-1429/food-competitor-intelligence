@@ -79,10 +79,10 @@ function App() {
   }
 
   return (
-    <main>
-      <header>
-        <p className="eyebrow">Cartly</p>
-        <h1>Choose a location</h1>
+    <main className="discover-home">
+      <header className="discover-hero">
+        <h1>Same meal.<br />Smarter total.</h1>
+        <p className="discover-subtitle">Same basket. Both platforms. Fees shown where known.</p>
         {summary ? (
           <p className="summary-line">
             {summary.latest_successful_collection_at
@@ -107,6 +107,7 @@ function App() {
 
       {!loading && !error && locations.length > 0 ? (
         <section className="location-form" aria-label="Location selection">
+          <h2>Choose your area</h2>
           <label>
             Country
             <select value={selection.country} onChange={(event) => chooseCountry(event.target.value)}>
@@ -135,7 +136,7 @@ function App() {
 
       {selection.location ? (
         <>
-          <p className="selected-location">Selected: {selection.country} / {selection.city} / {selection.location}</p>
+          <p className="selected-location">{selection.city} · {selection.location}</p>
           <button
             type="button"
             onClick={() => {
