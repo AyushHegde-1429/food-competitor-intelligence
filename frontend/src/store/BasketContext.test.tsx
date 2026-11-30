@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { describe, expect, it } from 'vitest'
 import { BasketPanel } from './BasketPanel'
@@ -46,6 +46,18 @@ describe('Basket store and panel', () => {
     expect(screen.getByLabelText('Quantity for Cheese Burger')).toHaveValue(2)
   })
 
+  it('shows an items-only mobile bar and opens a keyboard-dismissible basket editor', async () => {
+    renderBasket()
+    fireEvent.click(screen.getByRole('button', { name: 'Add Talabat item' }))
+    expect(screen.getByText('Items only')).toBeInTheDocument()
+    expect(screen.queryByText(/AED/)).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Edit basket' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Your basket' })
+    expect(within(dialog).getByLabelText('Quantity for Cheese Burger')).toHaveValue(1)
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  })
+
   it('keeps quantities within integer bounds from one to ten', async () => {
     renderBasket()
     const add = screen.getByRole('button', { name: 'Add Talabat item' })
@@ -63,7 +75,7 @@ describe('Basket store and panel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Add Talabat item' }))
     fireEvent.click(screen.getByRole('button', { name: 'Clear basket' }))
     expect(await screen.findByText('Your basket is empty.')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Compare' })).toBeDisabled()
+    expect(screen.getAllByRole('button', { name: 'Compare basket' })[0]).toBeDisabled()
   })
 
   it.each([

@@ -100,7 +100,7 @@ describe('Menu screen', () => {
     } as never)
     renderMenu()
     fireEvent.click(await screen.findByRole('button', { name: 'Add Burger to basket' }))
-    expect(await screen.findByText('In basket: 1')).toBeInTheDocument()
+    expect(await screen.findByRole('group', { name: 'Burger quantity' })).toBeInTheDocument()
   })
 
   it('disables unavailable menu additions with a visible reason', async () => {
@@ -132,7 +132,7 @@ describe('Menu screen', () => {
     } as never)
     renderMenu()
     expect(await screen.findByText('Mystery')).toBeInTheDocument()
-    expect(screen.getByText('Price unavailable')).toBeInTheDocument()
+    expect(screen.getAllByText('Price unavailable').length).toBeGreaterThan(0)
     expect(screen.getByText('Unavailable')).toBeInTheDocument()
   })
 
@@ -164,6 +164,51 @@ describe('Menu screen', () => {
     renderMenu()
     expect(await screen.findByText('The latest collection failed')).toBeInTheDocument()
     expect(screen.getByText('Burger')).toBeInTheDocument()
+    expect(screen.queryByText('Only on Noon Food')).not.toBeInTheDocument()
+  })
+
+  it('combines exact basket-name matches while keeping platform prices separate', async () => {
+    mockApiGet.mockResolvedValue({
+      restaurant: "McDonald's", restaurant_id: "McDonald's", location: 'Dubai Silicon Oasis',
+      country: 'UAE', city: 'Dubai', q: null, limit: 50, limit_scope: 'per_platform',
+      platforms: [
+        platform('available', { items: [{
+          name: 'Cheeseburger', price: 18.5, price_status: 'valid', available: true, category: 'Meals',
+          platform_item_id: 'burger-t', platform: 'Talabat', restaurant: "McDonald's",
+          location: 'Dubai Silicon Oasis', checked_at: null, status: 'available',
+          freshness_status: null, freshness_label: null,
+        }] }),
+        platform('available', { platform: 'Noon Food', items: [{
+          name: '  CHEESEBURGER ', price: 20, price_status: 'valid', available: true, category: 'Meals',
+          platform_item_id: 'burger-n', platform: 'Noon Food', restaurant: "McDonald's",
+          location: 'Dubai Silicon Oasis', checked_at: null, status: 'available',
+          freshness_status: null, freshness_label: null,
+        }] }),
+      ],
+    } as never)
+    renderMenu()
+    expect(await screen.findByRole('heading', { name: 'Cheeseburger' })).toBeInTheDocument()
+    expect(screen.getByText('AED 18.50')).toBeInTheDocument()
+    expect(screen.getByText('AED 20.00')).toBeInTheDocument()
+    expect(screen.getAllByText('Cheeseburger')).toHaveLength(1)
+  })
+
+  it('marks a menu item as platform-exclusive only when both platform menus are available', async () => {
+    mockApiGet.mockResolvedValue({
+      restaurant: "McDonald's", restaurant_id: "McDonald's", location: 'Dubai Silicon Oasis',
+      country: 'UAE', city: 'Dubai', q: null, limit: 50, limit_scope: 'per_platform',
+      platforms: [
+        platform('available', { items: [] }),
+        platform('available', { platform: 'Noon Food', items: [{
+          name: 'Hotcake meal', price: 28, price_status: 'valid', available: true, category: null,
+          platform_item_id: 'hotcake', platform: 'Noon Food', restaurant: "McDonald's",
+          location: 'Dubai Silicon Oasis', checked_at: null, status: 'available',
+          freshness_status: null, freshness_label: null,
+        }] }),
+      ],
+    } as never)
+    renderMenu()
+    expect(await screen.findByText('Only on Noon Food')).toBeInTheDocument()
   })
 
   it('debounces search to one request after 300 ms', async () => {
@@ -172,11 +217,11 @@ describe('Menu screen', () => {
       country: 'UAE', city: 'Dubai', q: null, limit: 50, limit_scope: 'per_platform', platforms: [],
     } as never)
     renderMenu()
-    await screen.findByRole('heading', { name: 'Menu' })
+    await screen.findByRole('heading', { name: "McDonald's" })
     await waitFor(() => expect(mockApiGet.mock.calls.length).toBeGreaterThanOrEqual(1))
     const callsAfterInitial = mockApiGet.mock.calls.length
     vi.useFakeTimers()
-    fireEvent.change(screen.getByPlaceholderText('Search by item name'), { target: { value: 'Burger' } })
+    fireEvent.change(screen.getByPlaceholderText('Search this menu'), { target: { value: 'Burger' } })
     await act(async () => { await vi.advanceTimersByTimeAsync(299) })
     expect(mockApiGet.mock.calls.length).toBe(callsAfterInitial)
     await act(async () => { await vi.advanceTimersByTimeAsync(1) })

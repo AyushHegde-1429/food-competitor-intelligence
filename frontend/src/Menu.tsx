@@ -4,13 +4,51 @@ import { apiGet, ApiError } from './api/client'
 import type { MenuPlatformStatus, MenuResponse } from './api/types'
 import { useSelection } from './store/SelectionContext'
 import { normalizeBasketName, useBasket } from './store/BasketContext'
-import { relativeTime } from './utils'
+import { Button } from './components/Button'
+import { FreshnessChip } from './components/FreshnessChip'
+import { PlatformMark } from './components/PlatformMark'
+import { Stepper } from './components/Stepper'
 
 export function addDisabledReason(item: MenuResponse['platforms'][number]['items'][number]): string | null {
   const reasons: string[] = []
   if (item.price === null || item.price_status === 'unknown') reasons.push('Price unavailable')
   if (item.available === false) reasons.push('Unavailable')
   return reasons.length > 0 ? reasons.join('. ') : null
+}
+
+export interface CombinedMenuItem {
+  key: string
+  name: string
+  category: string | null
+  byPlatform: Record<string, MenuResponse['platforms'][number]['items'][number] | undefined>
+}
+
+export function combineMenuItems(menu: MenuResponse): CombinedMenuItem[] {
+  const combined = new Map<string, CombinedMenuItem>()
+  for (const platform of menu.platforms) {
+    for (const item of platform.items) {
+      const key = normalizeBasketName(item.name)
+      const existing = combined.get(key)
+      if (existing) {
+        existing.byPlatform[platform.platform] = item
+      } else {
+        combined.set(key, {
+          key,
+          name: item.name.trim().replace(/\s+/g, ' '),
+          category: item.category,
+          byPlatform: { [platform.platform]: item },
+        })
+      }
+    }
+  }
+  return [...combined.values()]
+}
+
+function itemAddDisabledReason(item: CombinedMenuItem): string | null {
+  const rows = Object.values(item.byPlatform).filter((row) => row !== undefined)
+  if (rows.some((row) => addDisabledReason(row) === null)) return null
+  const reasons = [...new Set(rows.flatMap((row) => addDisabledReason(row)?.split('. ') ?? []))]
+  return reasons.join('. ') || 'Price unavailable'
 }
 
 export function menuStatusMessage(status: MenuPlatformStatus): string {
@@ -48,7 +86,7 @@ function Menu() {
   const [error, setError] = useState<string | null>(null)
   const [retryCount, setRetryCount] = useState(0)
   const { selectLocation, selectRestaurant } = useSelection()
-  const { addItem, items: basketItems } = useBasket()
+  const { addItem, setQuantity, items: basketItems } = useBasket()
 
   useEffect(() => {
     selectLocation({ country, city, location })
@@ -114,11 +152,10 @@ function Menu() {
     : false
 
   return (
-    <main>
-      <header>
-        <p className="eyebrow">Cartly</p>
-        <h1>Menu</h1>
-        <p>{country} / {city} / {location} / {restaurantId}</p>
+    <main className="menu-page">
+      <header className="menu-hero">
+        <h1>{menu?.restaurant || restaurantId || 'Menu'}</h1>
+        <p className="muted">{country} · {city} · {location}</p>
         <nav className="page-links">
           <Link to={restaurantParams}>Change restaurant</Link>
           <Link to={locationParams}>Change location</Link>
@@ -127,8 +164,8 @@ function Menu() {
 
       <div className="menu-controls">
         <label>
-          Search items
-          <input value={q} onChange={(event) => setQ(event.target.value)} placeholder="Search by item name" />
+          <span className="sr-only">Search this menu</span>
+          <input value={q} onChange={(event) => setQ(event.target.value)} placeholder="Search this menu" />
         </label>
         <label>
           <input
@@ -156,56 +193,89 @@ function Menu() {
       ) : null}
 
       {!loading && !error && menu ? (
-        <section className="platform-grid" aria-label="Platform menus">
-          {menu.platforms.map((platform) => (
-            <article className="platform-card" key={platform.platform}>
-              <h2>{platform.platform}</h2>
-              <p className="platform-status">{menuStatusMessage(platform.status)}</p>
-              {platform.freshness_label ? <span className="freshness-badge">{platform.freshness_label}</span> : null}
-              {platform.checked_at ? <p>Checked {relativeTime(platform.checked_at)}</p> : <p>Never checked</p>}
-              {(platform.freshness_status === 'stale' || platform.freshness_status === 'aging' || platform.should_refresh) ? (
-                <p className="warning">Prices may be outdated or need refreshing.</p>
-              ) : null}
-              {platform.invalid_item_count > 0 ? (
-                <p>{platform.invalid_item_count} {platform.invalid_item_count === 1 ? 'item hidden' : 'items hidden'} because of invalid data</p>
-              ) : null}
-              {platform.items_truncated ? (
-                <p>Showing first {limit} items. Search to narrow the list.</p>
-              ) : null}
-
-              <ul className="menu-items">
-                {platform.items.map((item, index) => {
-                  const disabledReason = addDisabledReason(item)
-                  const basketItem = basketItems.find((entry) => normalizeBasketName(entry.name) === normalizeBasketName(item.name))
-                  return (
-                    <li key={`${item.name}-${item.platform_item_id ?? index}`}>
-                      <strong>{item.name}</strong>
+        <>
+          <section className="menu-platform-statuses" aria-label="Platform menu status">
+            {menu.platforms.map((platform) => (
+              <article className="menu-platform-status" key={platform.platform}>
+                <PlatformMark platform={platform.platform} size="sm" />
+                <p className="platform-status">{menuStatusMessage(platform.status)}</p>
+                <FreshnessChip
+                  status={platform.freshness_status}
+                  checkedAt={platform.checked_at}
+                  shouldRefresh={platform.should_refresh}
+                />
+                {platform.invalid_item_count > 0 ? (
+                  <p>{platform.invalid_item_count} {platform.invalid_item_count === 1 ? 'item hidden' : 'items hidden'} because of invalid data</p>
+                ) : null}
+                {platform.items_truncated ? (
+                  <p>Showing first {limit} items. Search to narrow the list.</p>
+                ) : null}
+              </article>
+            ))}
+          </section>
+          <h2 className="menu-section-title">Build it once. Compare both.</h2>
+          <p className="menu-section-subtitle">Item prices in AED · Fees, shown separately</p>
+          <section className="menu-item-list" aria-label="Menu items">
+            {combineMenuItems(menu).map((item) => {
+              const basketItem = basketItems.find((entry) => normalizeBasketName(entry.name) === item.key)
+              const disabledReason = itemAddDisabledReason(item)
+              const onlyPlatform = menu.platforms.length === 2
+                && menu.platforms.every((platform) => platform.available)
+                ? menu.platforms.find((platform) => !item.byPlatform[platform.platform])?.platform
+                : undefined
+              return (
+                <article className="menu-item-card" key={item.key}>
+                  <header className="menu-item-card__heading">
+                    <span className="menu-item-initial" aria-hidden="true">
+                      {item.name.split(/\s+/).slice(0, 2).map((word) => word[0]).join('').toLocaleUpperCase()}
+                    </span>
+                    <div className="menu-item-name">
+                      <h3>{item.name}</h3>
                       {item.category ? <span className="category">{item.category}</span> : null}
-                      <span>
-                        {item.price === null || item.price_status === 'unknown'
-                          ? 'Price unavailable'
-                          : `AED ${item.price.toFixed(2)}`}
-                      </span>
-                      {item.available === false ? <span className="unavailable">Unavailable</span> : null}
-                      <button
-                        type="button"
+                      {onlyPlatform ? <span className="only-on">Only on {menu.platforms.find((platform) => item.byPlatform[platform.platform])?.platform}</span> : null}
+                    </div>
+                    {basketItem ? (
+                      <Stepper
+                        value={basketItem.quantity}
+                        onChange={(quantity) => setQuantity(item.name, quantity)}
+                        label={`${item.name} quantity`}
+                      />
+                    ) : (
+                      <Button
+                        className="menu-add-button"
                         aria-label={`Add ${item.name} to basket`}
                         disabled={disabledReason !== null}
                         onClick={() => addItem(item.name)}
                       >
                         Add
-                      </button>
-                      {disabledReason ? (
-                        <span className="add-disabled-reason">Cannot add: {disabledReason}</span>
-                      ) : null}
-                      {basketItem ? <span>In basket: {basketItem.quantity}</span> : null}
-                    </li>
-                  )
-                })}
-              </ul>
-            </article>
-          ))}
-        </section>
+                      </Button>
+                    )}
+                  </header>
+                  <div className="menu-platform-prices">
+                    {menu.platforms.map((platform) => {
+                      const platformItem = item.byPlatform[platform.platform]
+                      const priceText = !platformItem
+                        || platformItem.price === null
+                        || platformItem.price_status === 'unknown'
+                        ? 'Price unavailable'
+                        : `AED ${platformItem.price.toFixed(2)}`
+                      return (
+                        <div className="menu-platform-price" key={platform.platform}>
+                          <span>{platform.platform}</span>
+                          <strong className={!platformItem ? 'muted' : ''}>{priceText}</strong>
+                          {platformItem?.available === false ? <span className="unavailable">Unavailable</span> : null}
+                        </div>
+                      )
+                    })}
+                  </div>
+                  {!basketItem && disabledReason ? (
+                    <span className="add-disabled-reason">Cannot add: {disabledReason}</span>
+                  ) : null}
+                </article>
+              )
+            })}
+          </section>
+        </>
       ) : null}
     </main>
   )
