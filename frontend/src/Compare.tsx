@@ -17,6 +17,7 @@ import type {
 import { useBasket, normalizeBasketName } from './store/BasketContext'
 import { useSelection } from './store/SelectionContext'
 import { relativeTime } from './utils'
+import { PlatformMark } from './components/PlatformMark'
 
 function assertNever(value: never): never {
   throw new Error(`Unexpected comparison value: ${String(value)}`)
@@ -109,7 +110,7 @@ function comparisonBasisLabel(basis: BasketComparisonBasis): string {
 
 function winnerReasonLabel(reason: BasketWinnerReason): string {
   switch (reason) {
-    case 'Equal basket cost': return 'Same price on both'
+    case 'Equal basket cost': return 'Same price on items'
     case 'Lower item subtotal': return 'Cheaper on items. Delivery depends on your address.'
     case 'Lower cost after delivery fee': return 'Cheaper on known costs, fees not included'
     case 'Lower cost after discount': return 'Cheaper on known costs, fees not included'
@@ -127,10 +128,9 @@ function formatMoney(value: number | null): string {
 function platformWinnerMessage(response: BasketComparisonResponse): string {
   const completePlatforms = response.platforms.filter((platform) => platform.complete)
   if (completePlatforms.length === 0) return 'No platform has your full basket'
-  if (completePlatforms.length === 1) {
-    return `Only platform with your full basket: ${completePlatforms[0].platform}`
-  }
-  if (response.comparison.winner_reason === 'Equal basket cost') return 'Same price on both'
+  if (response.platforms.length < 2) return 'No cross-platform comparison is available'
+  if (completePlatforms.length !== response.platforms.length) return 'Not a full match'
+  if (response.comparison.winner_reason === 'Equal basket cost') return 'Same price on items'
   if (response.comparison.comparison_basis === 'item_subtotal') {
     return 'Cheaper on items. Delivery depends on your address.'
   }
@@ -149,7 +149,7 @@ export function platformBasketCopyText(
 ): string {
   const lines = [
     `Restaurant: ${restaurant}`,
-    `Location: ${country} / ${city} / ${location}`,
+    `Location: ${country} · ${city} · ${location}`,
     ...platform.matched_items.flatMap((item) => (
       item.matched_name === null ? [] : [`${item.quantity}x ${item.matched_name}`]
     )),
@@ -205,7 +205,6 @@ function PlatformCard({
   country,
   city,
   location,
-  showEstimatedSubtotal,
 }: {
   platform: BasketPlatformResult
   basis: BasketComparisonBasis
@@ -215,17 +214,11 @@ function PlatformCard({
   country: string
   city: string
   location: string
-  showEstimatedSubtotal: boolean
 }) {
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'error'>('idle')
-  const warning = platform.freshness_status === 'stale'
-    || platform.freshness_status === 'aging'
-    || platform.should_refresh
   const handoffDisabledReason = !platform.available
     ? 'This platform is unavailable.'
     : !handoffUrl ? 'No direct restaurant link is available.' : null
-  const staleHandoffWarning = platform.freshness_status === 'stale'
-    || platform.freshness_status === 'aging'
 
   return (
     <article
@@ -233,14 +226,13 @@ function PlatformCard({
       aria-label={`${platform.platform} comparison`}
     >
       <header>
-        <h2>{platform.platform}</h2>
-        {platform.complete && winner === platform.platform ? <span className="winner-badge">Lowest comparable cost</span> : null}
+        <PlatformMark platform={platform.platform} size="md" />
+        {platform.complete && winner === platform.platform ? <span className="winner-badge">Cheaper on items</span> : null}
       </header>
       <p className="platform-status">{platformStatusMessage(platform.status)}</p>
       <p>{availabilityMessage(platform.current_availability)}</p>
-      <span className="freshness-badge">{platform.freshness_label ?? freshnessMessage(platform.freshness_status)}</span>
+      <span className="freshness-badge">{freshnessMessage(platform.freshness_status)}</span>
       <p>{platform.collected_at ? `Checked ${relativeTime(platform.collected_at)}` : 'Never checked'}</p>
-      {warning ? <p className="warning">Prices may be outdated or need refreshing.</p> : null}
       <div className="handoff-actions">
         {handoffDisabledReason ? (
           <span>
@@ -254,6 +246,7 @@ function PlatformCard({
         )}
         <button
           type="button"
+          aria-label={`Copy basket for ${platform.platform}`}
           onClick={() => {
             setCopyState('idle')
             void copyText(platformBasketCopyText(restaurant, country, city, location, platform))
@@ -261,16 +254,11 @@ function PlatformCard({
               .catch(() => setCopyState('error'))
           }}
         >
-          Copy basket for {platform.platform}
+          Copy basket
         </button>
         {copyState === 'copied' ? <span role="status">Copied</span> : null}
         {copyState === 'error' ? (
           <span role="alert">Could not copy the basket. Check clipboard permissions and try again.</span>
-        ) : null}
-        {staleHandoffWarning ? (
-          <p className="warning">
-            Prices were checked {relativeTime(platform.collected_at)}. Confirm them on {platform.platform}.
-          </p>
         ) : null}
       </div>
 
@@ -309,18 +297,8 @@ function PlatformCard({
             : null}
         </div>
         <div><dt>Discount</dt><dd>{formatMoney(platform.discount)}</dd></div>
-        <div><dt>Tax</dt><dd>{formatMoney(platform.tax)}</dd></div>
+        <div><dt>Tax</dt><dd>{platform.tax === null ? 'Not available' : formatMoney(platform.tax)}</dd></div>
       </dl>
-      {showEstimatedSubtotal
-        && platform.item_subtotal !== null
-        && platform.service_fee_estimate !== null
-        ? (
-          <p className="comparison-total">
-            <strong>Items + estimated service fee</strong>:
-            {' '}AED {(platform.item_subtotal + platform.service_fee_estimate).toFixed(2)}
-          </p>
-        )
-        : null}
 
       <details>
         <summary>Details</summary>
@@ -460,20 +438,25 @@ export function Compare() {
     .filter((value): value is string => value !== null)
     .sort((a, b) => new Date(b).getTime() - new Date(a).getTime())[0] ?? null
   const message = response ? platformWinnerMessage(response) : ''
-  const showEstimatedSubtotal = Boolean(
-    response
-    && response.platforms.length > 0
-    && response.platforms.every((platform) => (
-      platform.complete && platform.service_fee_estimate !== null
-    )),
-  )
+  const platformsNeedRefresh = response?.platforms.filter((platform) => (
+    platform.freshness_status === 'stale'
+    || platform.freshness_status === 'aging'
+    || platform.should_refresh
+  )) ?? []
+  const winner = response
+    && response.platforms.length >= 2
+    && response.platforms.every((platform) => platform.complete)
+    && response.comparison.comparison_basis === 'item_subtotal'
+    && response.comparison.winner_reason === 'Lower item subtotal'
+    ? response.comparison.cheapest_platform
+    : null
 
   return (
-    <main>
+    <main className="compare-page">
       <header>
         <p className="eyebrow">Cartly</p>
         <h1>Basket comparison</h1>
-        <p>{selection.restaurantId} · {selection.country} / {selection.city} / {selection.location}</p>
+        <p>{selection.restaurantId} · {selection.country} · {selection.city} · {selection.location}</p>
         <nav className="page-links">
           <Link to={`/menu?${new URLSearchParams({
             country: selection.country,
@@ -494,16 +477,26 @@ export function Compare() {
 
       {!loading && !error && response ? (
         <>
+          {platformsNeedRefresh.length > 0 ? (
+            <aside className="refresh-notice" aria-label="Price freshness">
+              <h2>Prices need a refresh</h2>
+              {platformsNeedRefresh.map((platform) => (
+                <p key={platform.platform}>
+                  {platform.platform}: Checked {relativeTime(platform.collected_at)}
+                </p>
+              ))}
+            </aside>
+          ) : null}
           <section className="winner-banner" aria-label="Comparison result">
             <h2>{message}</h2>
-            {response.comparison.savings !== null ? (
+            {response.platforms.length >= 2
+              && response.platforms.every((platform) => platform.complete)
+              && response.comparison.comparison_basis === 'item_subtotal'
+              && response.comparison.winner_reason === 'Lower item subtotal'
+              && response.comparison.savings !== null ? (
               <p>
                 Savings: {formatMoney(response.comparison.savings)}
-                {response.comparison.comparison_basis === 'known_total'
-                  ? ' on known costs only; delivery depends on your address.'
-                  : response.comparison.comparison_basis === 'item_subtotal'
-                    ? ' on item prices only; delivery depends on your address.'
-                    : '.'}
+                {' '}on item prices only; delivery depends on your address.
               </p>
             ) : null}
           </section>
@@ -514,15 +507,12 @@ export function Compare() {
                 key={platform.platform}
                 platform={platform}
                 basis={response.comparison.comparison_basis}
-                winner={response.comparison.winner_reason === 'Equal basket cost'
-                  ? null
-                  : response.comparison.cheapest_platform}
+                winner={winner}
                 handoffUrl={selection.handoffUrls[platform.platform] ?? null}
                 restaurant={selection.restaurantId}
                 country={selection.country}
                 city={selection.city}
                 location={selection.location}
-                showEstimatedSubtotal={showEstimatedSubtotal}
               />
             ))}
           </section>

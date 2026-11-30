@@ -266,7 +266,7 @@ describe('comparison errors', () => {
     renderCompare()
     expect(await screen.findByText(new RegExp(String(message), 'i'))).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
-    await screen.findByText('Same price on both')
+    await screen.findByText('Same price on items')
     expect(mockApiPost).toHaveBeenCalledTimes(2)
   })
 
@@ -276,7 +276,7 @@ describe('comparison errors', () => {
     renderCompare()
     expect(await screen.findByText(/Network failure/)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
-    await screen.findByText('Same price on both')
+    await screen.findByText('Same price on items')
   })
 })
 
@@ -302,7 +302,7 @@ describe('comparison results', () => {
   it('renders the complete-vs-complete real response and equal-cost banner', async () => {
     mockApiPost.mockResolvedValue(realCompleteFixture)
     renderCompare()
-    expect(await screen.findByText('Same price on both')).toBeInTheDocument()
+    expect(await screen.findByText('Same price on items')).toBeInTheDocument()
     expect(mockApiPost.mock.calls[0][0]).toBe('/cart/compare')
     expect(mockApiPost.mock.calls[0][1]).toEqual({
       restaurant: "McDonald's",
@@ -313,8 +313,8 @@ describe('comparison results', () => {
     })
     expect(mockApiPost.mock.calls[0][2]).toHaveProperty('signal')
     expect(screen.getAllByText('Your full basket is available')).toHaveLength(2)
-    expect(screen.getByText('Savings: AED 0.00 on item prices only; delivery depends on your address.')).toBeInTheDocument()
-    expect(screen.queryByText('Lowest comparable cost')).not.toBeInTheDocument()
+    expect(screen.queryByText(/Savings:/)).not.toBeInTheDocument()
+    expect(screen.queryByText('Cheaper on items')).not.toBeInTheDocument()
     expect(screen.getByText(/Estimated from menu data collected/)).toHaveTextContent(
       'Final prices are confirmed on the platform at checkout.',
     )
@@ -324,11 +324,12 @@ describe('comparison results', () => {
   it('shows one incomplete platform as muted, lists missing items, and does not badge it', async () => {
     mockApiPost.mockResolvedValue(realNoonOnlyExtraFixture)
     renderCompare([...sharedItems, hotcakeItem])
-    expect(await screen.findByText('Only platform with your full basket: Noon Food')).toBeInTheDocument()
+    expect(await screen.findByText('Not a full match')).toBeInTheDocument()
     expect(screen.getByText('Missing: 3 Pcs Hotcake Meal With Banana')).toBeInTheDocument()
     expect(screen.getByText('Partial, not comparable').parentElement).toHaveTextContent('AED 52.00')
     expect(screen.getByRole('article', { name: 'Talabat comparison' })).toHaveClass('incomplete')
-    expect(screen.getByRole('article', { name: 'Talabat comparison' })).not.toHaveTextContent('Lowest comparable cost')
+    expect(screen.getByRole('article', { name: 'Talabat comparison' })).not.toHaveTextContent('Cheaper on items')
+    expect(screen.queryByText('Cheaper on items')).not.toBeInTheDocument()
     expect(screen.queryByText(/Items \+ estimated service fee/)).not.toBeInTheDocument()
   })
 
@@ -337,20 +338,22 @@ describe('comparison results', () => {
     renderCompare(realNeitherPlatformFixture.items)
     expect(await screen.findByText('No platform has your full basket')).toBeInTheDocument()
     expect(screen.queryByText(/Savings:/)).not.toBeInTheDocument()
+    expect(screen.queryByText('Cheaper on items')).not.toBeInTheDocument()
   })
 
   it('uses a hand-written unavailable-platform case only for that unavailable state', async () => {
     mockApiPost.mockResolvedValue(withUnavailablePlatform())
     renderCompare()
-    expect(await screen.findByText('Only platform with your full basket: Talabat')).toBeInTheDocument()
+    expect(await screen.findByText('Not a full match')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Open on Noon Food' })).toBeDisabled()
     expect(screen.getByText('This platform is unavailable.')).toBeInTheDocument()
+    expect(screen.queryByText('Cheaper on items')).not.toBeInTheDocument()
   })
 
   it('shows the exact fees as unavailable instead of treating nulls as zero', async () => {
     mockApiPost.mockResolvedValue(realCompleteFixture)
     renderCompare()
-    await screen.findByText('Same price on both')
+    await screen.findByText('Same price on items')
     expect(screen.getAllByText('Not available').length).toBeGreaterThanOrEqual(4)
     expect(screen.getAllByText('Unknown cost components: Delivery fee, Service fee, Discount, Tax')).toHaveLength(2)
   })
@@ -374,30 +377,31 @@ describe('comparison results', () => {
   it('labels address-dependent delivery and unverified service estimates without a final total', async () => {
     mockApiPost.mockResolvedValue(realCompleteFixture)
     renderCompare()
-    await screen.findByText('Same price on both')
+    await screen.findByText('Same price on items')
     expect(screen.getAllByText('Depends on your address')).toHaveLength(2)
     expect(screen.getAllByText('Estimated AED 2.60 (rule observed 2026-11-26, unverified)')).toHaveLength(2)
     expect(screen.getByText(
       'AED 2.00 applies only to cash payments and is excluded from totals and estimates.',
     )).toBeInTheDocument()
-    const estimatedLines = screen.getAllByText('Items + estimated service fee')
-    expect(estimatedLines).toHaveLength(2)
-    estimatedLines.forEach((line) => expect(line.parentElement).toHaveTextContent('AED 54.60'))
+    expect(screen.queryByText('Items + estimated service fee')).not.toBeInTheDocument()
+    expect(screen.queryByText('AED 54.60')).not.toBeInTheDocument()
     expect(screen.queryByText(/Known total|Estimated total/i)).not.toBeInTheDocument()
   })
 
   it('warns when snapshots are stale or need refreshing and explains validation evidence', async () => {
     mockApiPost.mockResolvedValue(realCompleteFixture)
     renderCompare()
-    expect(await screen.findAllByText('Prices may be outdated or need refreshing.')).toHaveLength(2)
-    expect(screen.getAllByText(/^Prices were checked .* ago\. Confirm them on (Talabat|Noon Food)\.$/)).toHaveLength(2)
+    expect(await screen.findAllByText('Stale')).toHaveLength(2)
+    expect(screen.getByText('Prices need a refresh')).toBeInTheDocument()
+    expect(screen.getByText(/Talabat: Checked .* ago/)).toBeInTheDocument()
+    expect(screen.getAllByText(/^Checked .* ago$/)).toHaveLength(2)
     expect(screen.getAllByText('Not yet checked against a real checkout.')).toHaveLength(2)
   })
 
   it('renders safe direct handoff links for each platform', async () => {
     mockApiPost.mockResolvedValue(realCompleteFixture)
     renderCompare()
-    await screen.findByText('Same price on both')
+    await screen.findByText('Same price on items')
     for (const [platform, url] of Object.entries(defaultHandoffUrls)) {
       expect(screen.getByRole('link', { name: `Open on ${platform}` })).toHaveAttribute('href', url)
       expect(screen.getByRole('link', { name: `Open on ${platform}` })).toHaveAttribute('target', '_blank')
@@ -412,7 +416,7 @@ describe('comparison results', () => {
     const response = withUnavailablePlatform()
     mockApiPost.mockResolvedValue(response)
     renderCompare(undefined, { Talabat: defaultHandoffUrls.Talabat, 'Noon Food': null })
-    await screen.findByText('Only platform with your full basket: Talabat')
+    await screen.findByText('Not a full match')
     expect(screen.getByRole('link', { name: 'Open on Talabat' })).toHaveAttribute(
       'href',
       defaultHandoffUrls.Talabat,
@@ -427,12 +431,12 @@ describe('comparison results', () => {
     const writeText = mockClipboard()
     mockApiPost.mockResolvedValue(realNoonOnlyExtraFixture)
     renderCompare([...sharedItems, hotcakeItem])
-    await screen.findByText('Only platform with your full basket: Noon Food')
+    await screen.findByText('Not a full match')
     fireEvent.click(screen.getByRole('button', { name: 'Copy basket for Talabat' }))
     await screen.findByText('Copied')
     expect(writeText).toHaveBeenNthCalledWith(1, [
       "Restaurant: McDonald's",
-      'Location: UAE / Dubai / Dubai Silicon Oasis',
+      'Location: UAE · Dubai · Dubai Silicon Oasis',
       '1x 1 pc McPops',
       '1x 3 pcs Chicken Tenders',
       '1x 3 pcs Chicken Tenders Large Meal',
@@ -443,7 +447,7 @@ describe('comparison results', () => {
     await waitFor(() => expect(writeText).toHaveBeenCalledTimes(2))
     expect(writeText).toHaveBeenNthCalledWith(2, [
       "Restaurant: McDonald's",
-      'Location: UAE / Dubai / Dubai Silicon Oasis',
+      'Location: UAE · Dubai · Dubai Silicon Oasis',
       '1x 1 Pc Mcpops',
       '1x 3 Pcs Chicken Tenders',
       '1x 3 Pcs Chicken Tenders Large Meal',
@@ -461,7 +465,7 @@ describe('comparison results', () => {
     })
     mockApiPost.mockResolvedValue(realCompleteFixture)
     renderCompare()
-    await screen.findByText('Same price on both')
+    await screen.findByText('Same price on items')
     fireEvent.click(screen.getByRole('button', { name: 'Copy basket for Talabat' }))
     expect(await screen.findByText('Copied')).toBeInTheDocument()
     expect(execCommand).toHaveBeenCalledWith('copy')
@@ -482,7 +486,7 @@ describe('comparison results', () => {
   it('prevents a double submit while a repeat comparison is being scheduled', async () => {
     mockApiPost.mockResolvedValue(realCompleteFixture)
     renderCompare()
-    await screen.findByText('Same price on both')
+    await screen.findByText('Same price on items')
     const compareAgain = screen.getByRole('button', { name: 'Compare again' })
     fireEvent.click(compareAgain)
     fireEvent.click(compareAgain)
@@ -503,16 +507,16 @@ describe('comparison results', () => {
     expect(screen.getByLabelText('Basket contents')).toHaveTextContent(hotcakeItem.name)
     await new Promise((resolve) => window.setTimeout(resolve, 150))
     expect(screen.getByText(`Missing: ${hotcakeItem.name}`)).toBeInTheDocument()
-    expect(screen.getByText('Only platform with your full basket: Noon Food')).toBeInTheDocument()
+    expect(screen.getByText('Not a full match')).toBeInTheDocument()
   })
 
   it('recompares only the response intersection without changing the basket', async () => {
     mockApiPost.mockResolvedValueOnce(realNoonOnlyExtraFixture)
     mockApiPost.mockResolvedValueOnce(realCompleteFixture)
     renderCompare([...sharedItems, hotcakeItem])
-    await screen.findByText('Only platform with your full basket: Noon Food')
+    await screen.findByText('Not a full match')
     fireEvent.click(screen.getByRole('button', { name: 'Compare only items available on both' }))
-    await screen.findByText('Same price on both')
+    await screen.findByText('Same price on items')
     const secondPayload = mockApiPost.mock.calls[1][1] as { items: BasketItemRequest[] }
     expect(secondPayload.items).toEqual(sharedItems)
     expect(screen.getByLabelText('Basket contents')).toHaveTextContent(hotcakeItem.name)
