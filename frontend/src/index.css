@@ -68,7 +68,7 @@ h1 { margin: 0 0 8px; font-size: clamp(32px, 6vw, 48px); line-height: 1.08; }
 .menu-items li { display: grid; gap: 8px; padding: 16px; border: 1px solid #deddd4; border-radius: 16px; background: #fff; }
 .category, .unavailable { color: #626458; }
 .secondary-button { background: #efeee7; color: #171816; }
-.basket-panel { position: fixed; z-index: 5; top: 24px; right: 24px; width: 280px; max-height: calc(100vh - 48px); overflow: auto; padding: 18px; border: 1px solid #deddd4; border-radius: 20px; background: #fff; box-shadow: 0 8px 30px rgb(23 24 22 / 12%); }
+.basket-panel { position: fixed; z-index: 5; top: 88px; right: 24px; width: 280px; max-height: calc(100vh - 112px); overflow: auto; padding: 18px; border: 1px solid #deddd4; border-radius: 20px; background: #fff; box-shadow: 0 8px 30px rgb(23 24 22 / 12%); }
 .basket-bottom-bar { display: none; }
 .basket-panel h2, .basket-panel p { margin-top: 0; }
 .basket-items { list-style: none; padding: 0; margin: 12px 0; display: grid; gap: 10px; }

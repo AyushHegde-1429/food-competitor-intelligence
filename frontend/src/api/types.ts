@@ -194,6 +194,8 @@ export interface BasketPlatformResult {
   service_fee: number | null
   service_fee_estimate: number | null
   service_fee_basis: BasketServiceFeeBasis
+  items_plus_service_fee_estimate: number | null
+  items_plus_service_fee_estimate_basis: string
   cash_handling_fee: number | null
   cash_handling_fee_note: string
   discount: number | null

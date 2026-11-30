@@ -41,9 +41,9 @@
       "snapshot_id": 95,
       "snapshot_location": "Dubai Silicon Oasis",
       "collected_at": "2026-10-06T17:15:48.732744",
-      "age_minutes": 73331,
+      "age_minutes": 79174,
       "freshness_status": "stale",
-      "freshness_label": "Prices may be outdated — checked 50 days ago",
+      "freshness_label": "Prices may be outdated — checked 54 days ago",
       "should_refresh": true,
       "items": [
         {
@@ -114,6 +114,8 @@
         "verification_status": "unverified",
         "assumes_prepaid": true
       },
+      "items_plus_service_fee_estimate": 54.6,
+      "items_plus_service_fee_estimate_basis": "Item subtotal plus unverified service-fee estimate; excludes delivery, tax, and cash handling fees.",
       "cash_handling_fee": null,
       "cash_handling_fee_note": "No cash handling fee was reported; cash fees are excluded from totals.",
       "discount": null,
@@ -165,9 +167,9 @@
       "snapshot_id": 74,
       "snapshot_location": "Dubai Silicon Oasis",
       "collected_at": "2026-10-06T17:15:04.254672",
-      "age_minutes": 73332,
+      "age_minutes": 79174,
       "freshness_status": "stale",
-      "freshness_label": "Prices may be outdated — checked 50 days ago",
+      "freshness_label": "Prices may be outdated — checked 54 days ago",
       "should_refresh": true,
       "items": [
         {
@@ -238,6 +240,8 @@
         "verification_status": "unverified",
         "assumes_prepaid": true
       },
+      "items_plus_service_fee_estimate": 54.6,
+      "items_plus_service_fee_estimate_basis": "Item subtotal plus unverified service-fee estimate; excludes delivery, tax, and cash handling fees.",
       "cash_handling_fee": 2.0,
       "cash_handling_fee_note": "AED 2.00 applies only to cash payments and is excluded from totals and estimates.",
       "discount": null,

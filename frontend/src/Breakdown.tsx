@@ -95,12 +95,15 @@ function PlatformBreakdown({ platform, labelledBy }: { platform: BasketPlatformR
           <dd>{platform.tax === null ? 'Not available' : formatMoney(platform.tax)}</dd>
         </div>
         <div className="breakdown-costs__last">
-          <dt>Items + estimated service fee</dt>
-          <dd>Not provided by API</dd>
+          <dt>Items + estimated service fee (excludes delivery and tax)</dt>
+          <dd>{formatMoney(platform.items_plus_service_fee_estimate)}</dd>
+          <p className="breakdown-costs__note">
+            {platform.items_plus_service_fee_estimate_basis}
+          </p>
         </div>
       </dl>
       <p className="breakdown-disclaimer">
-        Cartly does not calculate a combined amount. Confirm final prices on the platform at checkout.
+        This is not a final checkout amount. Confirm prices on the platform at checkout.
       </p>
     </section>
   )

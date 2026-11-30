@@ -62,7 +62,7 @@ function renderBreakdown() {
 afterEach(() => vi.clearAllMocks())
 
 describe('Price breakdown', () => {
-  it('uses the comparison API values without computing a combined amount', async () => {
+  it('displays the API-provided subtotal plus fee estimate without calling it a final total', async () => {
     mockApiPost.mockResolvedValue(response)
     renderBreakdown()
     const panel = await screen.findByRole('tabpanel', { name: 'Talabat' })
@@ -74,9 +74,14 @@ describe('Price breakdown', () => {
     expect(delivery).toHaveTextContent('Depends on your address')
     expect(delivery).not.toHaveTextContent('AED 0.00')
     expect(within(panel).getByText('Tax').parentElement).toHaveTextContent('Not available')
-    const itemPlusFee = within(panel).getByText('Items + estimated service fee').parentElement
-    expect(itemPlusFee).toHaveTextContent('Not provided by API')
-    expect(panel).not.toHaveTextContent('AED 54.60')
+    const itemPlusFee = within(panel)
+      .getByText('Items + estimated service fee (excludes delivery and tax)').parentElement
+    expect(itemPlusFee).toHaveTextContent(
+      `AED ${response.platforms[0].items_plus_service_fee_estimate?.toFixed(2)}`,
+    )
+    expect(itemPlusFee).toHaveTextContent('excludes delivery, tax, and cash handling fees')
+    expect(panel).toHaveTextContent('This is not a final checkout amount')
+    expect(panel).not.toHaveTextContent('Not provided by API')
     expect(panel).not.toHaveTextContent('Estimated total')
   })
 

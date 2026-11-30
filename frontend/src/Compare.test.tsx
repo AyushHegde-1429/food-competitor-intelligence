@@ -174,7 +174,8 @@ const platformFields = [
   'snapshot_id', 'snapshot_location', 'collected_at', 'age_minutes', 'freshness_status',
   'freshness_label', 'should_refresh', 'items', 'matched_items', 'missing_items',
   'item_subtotal', 'delivery_fee', 'delivery_fee_status', 'service_fee',
-  'service_fee_estimate', 'service_fee_basis', 'cash_handling_fee',
+  'service_fee_estimate', 'service_fee_basis', 'items_plus_service_fee_estimate',
+  'items_plus_service_fee_estimate_basis', 'cash_handling_fee',
   'cash_handling_fee_note', 'discount', 'tax', 'known_total',
   'estimated_total', 'total_status', 'complete', 'confidence', 'cartly_score', 'score_band',
   'component_scores', 'score_reasons', 'score_confidence', 'trust_confidence_level',
@@ -519,6 +520,8 @@ describe('comparison results', () => {
     expect(screen.getByLabelText('Basket contents')).toHaveTextContent(hotcakeItem.name)
     await new Promise((resolve) => window.setTimeout(resolve, 150))
     expect(screen.getByText(`Missing: ${hotcakeItem.name}`)).toBeInTheDocument()
+    expect(screen.getByText(`Missing: ${hotcakeItem.name}`).closest('article'))
+      .toHaveAttribute('aria-label', 'Talabat comparison')
     expect(screen.getByText('Not a full match')).toBeInTheDocument()
   })
 
