@@ -16,19 +16,25 @@ CSV_COLUMNS = (
     "basket_id",
     "restaurant",
     "location",
+    "address_or_distance",
     "platform",
+    "payment_method",
     "collected_at",
     "validated_at",
+    "time_of_day",
     "item",
     "quantity",
     "cartly_unit_price",
     "app_unit_price",
     "cartly_subtotal",
     "app_subtotal",
-    "app_delivery_fee",
+    "app_pre_discount_subtotal",
+    "cartly_service_fee_estimate",
     "app_service_fee",
+    "app_delivery_fee",
     "app_discount",
     "app_tax",
+    "cash_handling_fee_shown",
     "app_total",
     "notes",
 )
@@ -53,7 +59,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--db",
         type=Path,
-        help="Optional source SQLite DB. It is copied read-only to a temporary DB.",
+        required=True,
+        help="Source SQLite DB. It is copied read-only to a temporary DB.",
     )
     parser.add_argument(
         "--output",
@@ -112,9 +119,12 @@ def export_rows(response: dict[str, Any], basket_id: str) -> list[dict[str, Any]
                     "basket_id": basket_id,
                     "restaurant": response["restaurant"],
                     "location": context_location,
+                    "address_or_distance": "",
                     "platform": platform["platform"],
+                    "payment_method": "",
                     "collected_at": platform["collected_at"] or "",
                     "validated_at": "",
+                    "time_of_day": "",
                     "item": requested["name"],
                     "quantity": result["quantity"],
                     "cartly_unit_price": (
@@ -127,10 +137,17 @@ def export_rows(response: dict[str, Any], basket_id: str) -> list[dict[str, Any]
                         else platform["item_subtotal"]
                     ),
                     "app_subtotal": "",
-                    "app_delivery_fee": "",
+                    "app_pre_discount_subtotal": "",
+                    "cartly_service_fee_estimate": (
+                        ""
+                        if platform["service_fee_estimate"] is None
+                        else platform["service_fee_estimate"]
+                    ),
                     "app_service_fee": "",
+                    "app_delivery_fee": "",
                     "app_discount": "",
                     "app_tax": "",
+                    "cash_handling_fee_shown": "",
                     "app_total": "",
                     "notes": note,
                 }
@@ -141,8 +158,7 @@ def export_rows(response: dict[str, Any], basket_id: str) -> list[dict[str, Any]
 def run_export(args: argparse.Namespace) -> None:
     with tempfile.TemporaryDirectory(prefix="cartly-validation-") as temp_dir:
         temporary_db = Path(temp_dir) / "comparison.sqlite"
-        if args.db is not None:
-            copy_source_database(args.db, temporary_db)
+        copy_source_database(args.db, temporary_db)
         os.environ["CARTLY_DB_PATH"] = str(temporary_db)
         project_root = str(Path(__file__).resolve().parents[1])
         if project_root not in sys.path:
