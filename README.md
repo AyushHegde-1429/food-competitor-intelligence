@@ -134,6 +134,10 @@ $env:CARTLY_DB_PATH = "C:\cartly-data\food_competitor.db"
 In Docker Compose, the API and scheduler use `/data/food_competitor.db` on
 their shared persistent volume.
 
+## Brand independence
+
+Cartly is an independent project and is not affiliated with or endorsed by Talabat, Noon Food or any restaurant shown. Brand names and logos belong to their owners.
+
 ## Run locally
 
 ### Backend API

@@ -9,6 +9,8 @@ import Compare from './Compare.tsx'
 import { SelectionProvider } from './store/SelectionContext'
 import { BasketProvider } from './store/BasketContext'
 import { BasketPanel } from './store/BasketPanel'
+import DesignPreview from './components/DesignPreview'
+import { IndependenceFooter } from './components/IndependenceFooter'
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
@@ -20,8 +22,10 @@ createRoot(document.getElementById('root')!).render(
             <Route path="/restaurants" element={<Restaurants />} />
             <Route path="/menu" element={<Menu />} />
             <Route path="/compare" element={<Compare />} />
+            <Route path="/design-preview" element={<DesignPreview />} />
           </Routes>
           <BasketPanel />
+          <IndependenceFooter />
         </BasketProvider>
       </SelectionProvider>
     </BrowserRouter>
