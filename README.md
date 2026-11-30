@@ -42,6 +42,10 @@ Snapshots are append-oriented evidence. A failed collection does not rewrite
 an earlier snapshot. The API reports the state and timestamp of the relevant
 collection attempt instead of silently substituting an older menu.
 
+The database contains 52 snapshots with collection-run records, all dated
+2026-10-06, and 46 earlier snapshots without run records, dated 2026-09-02
+through 2026-10-05. Data reliability is under review.
+
 ## Matching and measured parity
 
 Basket matching is exact-normalized, not fuzzy. The basket eligibility helper

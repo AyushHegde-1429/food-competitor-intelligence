@@ -9,11 +9,10 @@ location, and platform identity. It includes only basket-eligible menu
 items and compares normalized names; it does not infer a match from similar
 wording.
 
-The snapshot-history audit found 52 successful snapshots across 26
-restaurant/location/platform identities. Each identity had two successful
-snapshots, and all observed snapshots were collected on 2026-10-06. Thus the
-available history represents repeated collection on one date, not a
-multi-day time series.
+The snapshot-history audit found 52 snapshots with collection-run records,
+all dated 2026-10-06, plus 46 earlier snapshots without run records dated
+2026-09-02 through 2026-10-05. Data reliability is under review. The
+run-record snapshots alone do not provide a multi-day time series.
 
 ## Menu parity
 

@@ -11,6 +11,12 @@
 - The meaning of Talabat's `deliveryFee` field remains unresolved. The
   collector requests could not provide payload evidence for this field.
 
+## Snapshot history audit
+
+The database contains 52 snapshots with collection-run records, all dated
+2026-10-06, plus 46 earlier snapshots without run records dated 2026-09-02
+through 2026-10-05. Data reliability is under review.
+
   ## Platform terms
 
   Fetched once on 2026-11-26:
