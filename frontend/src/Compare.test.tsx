@@ -313,6 +313,7 @@ describe('comparison results', () => {
     })
     expect(mockApiPost.mock.calls[0][2]).toHaveProperty('signal')
     expect(screen.getAllByText('Your full basket is available')).toHaveLength(2)
+    expect(screen.getByRole('link', { name: 'View price breakdown' })).toHaveAttribute('href', '/breakdown')
     expect(screen.queryByText(/Savings:/)).not.toBeInTheDocument()
     expect(screen.queryByText('Cheaper on items')).not.toBeInTheDocument()
     expect(screen.getByText(/Estimated from menu data collected/)).toHaveTextContent(

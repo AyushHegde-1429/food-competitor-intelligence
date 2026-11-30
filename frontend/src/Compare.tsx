@@ -517,6 +517,10 @@ export function Compare() {
             ))}
           </section>
 
+          <Link className="ui-button ui-button--outline breakdown-link" to="/breakdown">
+            View price breakdown
+          </Link>
+
           {response.trust ? (
             <details className="overall-trust">
               <summary>Overall comparison trust: {trustLevelLabel(response.trust.confidence_level)}</summary>
