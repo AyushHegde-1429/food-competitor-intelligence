@@ -79,7 +79,11 @@ def create_database() -> None:
             promotion_text TEXT,
             promotion_type TEXT,
             raw_status TEXT,
-            menu_status TEXT
+            menu_status TEXT,
+            completeness_status TEXT,
+            compared_to_snapshot_id INTEGER,
+            name_retention_ratio REAL,
+            completeness_reason TEXT
         )
     """)
 
@@ -303,6 +307,14 @@ def create_database() -> None:
     _ensure_column(conn, "restaurant_snapshots", "promotion_type", "TEXT")
     _ensure_column(conn, "restaurant_snapshots", "raw_status", "TEXT")
     _ensure_column(conn, "restaurant_snapshots", "menu_status", "TEXT")
+    _ensure_column(conn, "restaurant_snapshots", "completeness_status", "TEXT")
+    _ensure_column(conn, "restaurant_snapshots", "compared_to_snapshot_id", "INTEGER")
+    _ensure_column(conn, "restaurant_snapshots", "name_retention_ratio", "REAL")
+    _ensure_column(conn, "restaurant_snapshots", "completeness_reason", "TEXT")
+    cursor.execute(
+        "UPDATE restaurant_snapshots SET completeness_status = 'unknown' "
+        "WHERE completeness_status IS NULL"
+    )
     _ensure_column(conn, "checkout_feedback", "country", "TEXT")
     _ensure_column(conn, "checkout_feedback", "city", "TEXT")
     _ensure_column(conn, "checkout_feedback", "requested_items_json", "TEXT")
@@ -1721,10 +1733,6 @@ def validate_collection_data(data: dict[str, Any]) -> None:
             raise ValueError("Collection menu contains a malformed item")
         if not isinstance(item.get("name"), str) or not item["name"].strip():
             raise ValueError("Collection menu contains an item without a name")
-        price = item.get("price_aed")
-        if price is not None and not is_valid_positive_price(price):
-            name = str(item.get("name") or "(unnamed item)")
-            raise ValueError(f"Collection menu contains an invalid price for {name}")
 
 
 def execute_collection_run(
@@ -1756,6 +1764,18 @@ def execute_collection_run(
         )
         validate_collection_data(data)
         snapshot_id = save_data(data, location=configuration.location)
+        quality = get_snapshot_collection_quality(snapshot_id)
+        if quality is None:
+            raise RuntimeError(f"Saved snapshot {snapshot_id} could not be read")
+        if quality["valid_item_count"] == 0 and quality["rejected_item_count"] > 0:
+            run_status = "failed"
+            error_message = "Collection produced no valid menu items"
+        elif quality["completeness_status"] == "partial":
+            run_status = "partial"
+            error_message = quality["completeness_reason"] or "Collection produced a partial menu"
+        else:
+            run_status = "success"
+            error_message = None
         completed = datetime.now(timezone.utc).isoformat()
         duration = (datetime.now(timezone.utc) - datetime.fromisoformat(started.replace("Z", "+00:00"))).total_seconds()
         run = record_collection_run(
@@ -1767,16 +1787,20 @@ def execute_collection_run(
             started_at=started,
             completed_at=completed,
             duration_seconds=duration,
-            status="success",
+            status=run_status,
             snapshot_id=snapshot_id,
-            items_collected=(
-                len(result.menu_items)
-                if result.menu_status in {"available", "empty", "closed"}
-                else len(result.menu_items or result.items)
-            ),
-            error_message=None,
+            items_collected=quality["valid_item_count"],
+            error_message=error_message,
         )
-        return {"status": "success", "snapshot_id": snapshot_id, "run": run, "configuration": configuration.model_dump() if hasattr(configuration, "model_dump") else vars(configuration)}
+        response = {
+            "status": run_status,
+            "snapshot_id": snapshot_id,
+            "run": run,
+            "configuration": configuration.model_dump() if hasattr(configuration, "model_dump") else vars(configuration),
+        }
+        if error_message:
+            response["error"] = error_message
+        return response
     except Exception as exc:
         completed = datetime.now(timezone.utc).isoformat()
         duration = (datetime.now(timezone.utc) - datetime.fromisoformat(started.replace("Z", "+00:00"))).total_seconds()
@@ -2406,16 +2430,26 @@ def save_data(data: dict[str, Any], *, location: str | None = None) -> int:
     cursor = conn.cursor()
     cursor.execute("PRAGMA foreign_keys = ON")
     menu_items = data.get("menu_items", [])
+    rejected_items: list[tuple[int, str | None, str, Any, str]] = []
     identified_items: dict[str, list[tuple[int, dict[str, Any]]]] = {}
     items_to_save: list[tuple[int, dict[str, Any]]] = []
     for source_index, menu_item in enumerate(menu_items):
         platform_item_id = menu_item.get("platform_item_id")
         if platform_item_id is None or not str(platform_item_id).strip():
-            items_to_save.append((source_index, dict(menu_item)))
+            price = menu_item.get("price_aed")
+            if price is not None and _price_issue_reason(price) is not None:
+                rejected_items.append((
+                    source_index,
+                    None,
+                    str(menu_item.get("name") or ""),
+                    price,
+                    "invalid_price",
+                ))
+            else:
+                items_to_save.append((source_index, dict(menu_item)))
         else:
             identified_items.setdefault(str(platform_item_id), []).append((source_index, menu_item))
 
-    rejected_items: list[tuple[int, str | None, str, Any, str]] = []
     for platform_item_id, identified in identified_items.items():
         explicit_prices = {
             _menu_item_price_identity(menu_item.get("price_aed"))
@@ -2432,6 +2466,24 @@ def save_data(data: dict[str, Any], *, location: str | None = None) -> int:
                     "conflicting_price",
                 )
                 for source_index, menu_item in identified
+            )
+            continue
+        invalid_prices = [
+            (source_index, menu_item)
+            for source_index, menu_item in identified
+            if menu_item.get("price_aed") is not None
+            and _price_issue_reason(menu_item.get("price_aed")) is not None
+        ]
+        if invalid_prices:
+            rejected_items.extend(
+                (
+                    source_index,
+                    platform_item_id,
+                    str(menu_item.get("name") or ""),
+                    menu_item.get("price_aed"),
+                    "invalid_price",
+                )
+                for source_index, menu_item in invalid_prices
             )
             continue
 
@@ -2478,17 +2530,109 @@ def save_data(data: dict[str, Any], *, location: str | None = None) -> int:
     elif restaurant_name.strip().lower() == "jazeel restaurant and cafe":
         restaurant_name = "Jazeel"
 
+    snapshot_location = data["location"] if location is None else location
+    current_ids = {
+        str(menu_item["platform_item_id"])
+        for _, menu_item in items_to_save
+        if menu_item.get("platform_item_id") is not None
+        and str(menu_item["platform_item_id"]).strip()
+    }
+    previous_snapshot_id = None
+    previous_ids: set[str] = set()
+    conn.row_factory = sqlite3.Row
+    candidates = conn.execute(
+        """
+        SELECT id, restaurant, location
+        FROM restaurant_snapshots
+        WHERE LOWER(platform) = LOWER(?)
+          AND LOWER(country) = LOWER(?)
+          AND LOWER(city) = LOWER(?)
+        ORDER BY id DESC
+        """,
+        (data["platform"], data["country"], data["city"]),
+    ).fetchall()
+    for candidate in candidates:
+        if (
+            _canonical_restaurant(candidate["restaurant"]).casefold()
+            != _canonical_restaurant(restaurant_name).casefold()
+            or _canonical_location(candidate["location"] or "").casefold()
+            != _canonical_location(snapshot_location or "").casefold()
+        ):
+            continue
+        has_menu_rows = cursor.execute(
+            "SELECT 1 FROM menu_items WHERE snapshot_id = ? LIMIT 1",
+            (candidate["id"],),
+        ).fetchone()
+        if has_menu_rows is None:
+            continue
+        previous_snapshot_id = candidate["id"]
+        previous_ids = {
+            str(row[0])
+            for row in cursor.execute(
+                """
+                SELECT DISTINCT platform_item_id
+                FROM menu_items
+                WHERE snapshot_id = ?
+                  AND platform_item_id IS NOT NULL
+                  AND TRIM(platform_item_id) != ''
+                """,
+                (previous_snapshot_id,),
+            ).fetchall()
+        }
+        break
+
+    completeness_status = "unknown"
+    name_retention_ratio = None
+    completeness_reasons: list[str] = []
+    if previous_snapshot_id is None:
+        if current_ids:
+            completeness_status = "complete"
+            completeness_reasons.append("no_previous_non_empty_snapshot")
+        else:
+            completeness_reasons.append("no_platform_item_ids_for_comparison")
+    elif not previous_ids:
+        completeness_reasons.append("previous_snapshot_has_no_platform_item_ids")
+    else:
+        name_retention_ratio = len(current_ids & previous_ids) / len(previous_ids)
+        completeness_status = (
+            "partial" if name_retention_ratio < 0.8 else "complete"
+        )
+        if completeness_status == "partial":
+            completeness_reasons.append("platform_item_id_retention_below_80_percent")
+        else:
+            completeness_reasons.append("platform_item_id_retention_at_least_80_percent")
+
+    if rejected_items:
+        completeness_status = "partial"
+        invalid_count = sum(reason == "invalid_price" for *_, reason in rejected_items)
+        conflict_count = sum(reason == "conflicting_price" for *_, reason in rejected_items)
+        if invalid_count:
+            completeness_reasons.append(f"rejected_invalid_prices:{invalid_count}")
+        if conflict_count:
+            completeness_reasons.append(f"rejected_conflicting_prices:{conflict_count}")
+
+    completeness_reason = ";".join(completeness_reasons) or None
+    menu_status = data.get("menu_status") or (
+        "available" if data.get("menu_items") else
+        "closed" if data.get("store_open") is False else
+        "empty" if "menu_items" in data else
+        "not_collected"
+    )
+    if completeness_status == "partial" and menu_status not in {"closed", "empty"}:
+        menu_status = "collection_partial"
+
     insert_columns = (
         "platform, country, city, restaurant, location, rating, delivery_fee_aed, "
         "service_fee_aed, discount_aed, eta_minutes, collected_at, restaurant_status, "
-        "busy_status, store_open, promotion_text, promotion_type, raw_status, menu_status"
+        "busy_status, store_open, promotion_text, promotion_type, raw_status, menu_status, "
+        "completeness_status, compared_to_snapshot_id, name_retention_ratio, completeness_reason"
     )
     values = (
         data["platform"],
         data["country"],
         data["city"],
         restaurant_name,
-        data["location"] if location is None else location,
+        snapshot_location,
         data["rating"],
         data["delivery_fee_aed"],
         data["service_fee_aed"],
@@ -2501,15 +2645,14 @@ def save_data(data: dict[str, Any], *, location: str | None = None) -> int:
         data.get("promotion_text") or data.get("promotion"),
         data.get("promotion_type"),
         data.get("raw_status"),
-        data.get("menu_status") or (
-            "available" if data.get("menu_items") else
-            "closed" if data.get("store_open") is False else
-            "empty" if "menu_items" in data else
-            "not_collected"
-        ),
+        menu_status,
+        completeness_status,
+        previous_snapshot_id,
+        name_retention_ratio,
+        completeness_reason,
     )
     cursor.execute(
-        f"INSERT INTO restaurant_snapshots ({insert_columns}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        f"INSERT INTO restaurant_snapshots ({insert_columns}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         values,
     )
 
@@ -2653,6 +2796,25 @@ def save_data(data: dict[str, Any], *, location: str | None = None) -> int:
 
     print(f"Saved snapshot to database. ID: {snapshot_id}")
     return int(snapshot_id)
+
+
+def get_snapshot_collection_quality(snapshot_id: int) -> dict[str, Any] | None:
+    conn = connect_database()
+    conn.row_factory = sqlite3.Row
+    try:
+        row = conn.execute(
+            """
+            SELECT s.menu_status, s.completeness_status, s.completeness_reason,
+                   (SELECT COUNT(*) FROM menu_items m WHERE m.snapshot_id = s.id) AS valid_item_count,
+                   (SELECT COUNT(*) FROM rejected_menu_items r WHERE r.snapshot_id = s.id) AS rejected_item_count
+            FROM restaurant_snapshots s
+            WHERE s.id = ?
+            """,
+            (snapshot_id,),
+        ).fetchone()
+        return dict(row) if row is not None else None
+    finally:
+        conn.close()
 
 
 def list_snapshots(
@@ -3022,12 +3184,18 @@ def get_current_menu(
             })
             snapshot = state["snapshot"]
             items: list[dict[str, Any]] = []
-            invalid_item_count = 0
+            invalid_item_count = (
+                conn.execute(
+                    "SELECT COUNT(*) FROM rejected_menu_items WHERE snapshot_id = ?",
+                    (snapshot["id"],),
+                ).fetchone()[0]
+                if snapshot is not None else 0
+            )
             items_truncated = False
             valid_rows: list[dict[str, Any]] = []
             status = state["status"]
             blocked_statuses = {
-                "closed", "empty", "collection_failed", "collection_partial",
+                "closed", "empty", "collection_failed",
             }
             if snapshot is not None and status not in blocked_statuses:
                 rows = conn.execute(
@@ -4263,7 +4431,13 @@ def _latest_location_menu_states(
         snapshot_time = _parse_snapshot_time(snapshot["collected_at"]) if snapshot else None
         run_status = str(latest_run["status"] or "").casefold() if latest_run else None
 
-        if run_status in {"failed", "error", "partial"} and (
+        partial_snapshot_run = (
+            run_status == "partial"
+            and snapshot is not None
+            and latest_run["snapshot_id"] == snapshot["id"]
+            and str(snapshot["menu_status"] or "").casefold() == "collection_partial"
+        )
+        if run_status in {"failed", "error", "partial"} and not partial_snapshot_run and (
             snapshot is None
             or run_time is None
             or snapshot_time is None
@@ -4300,6 +4474,8 @@ def _latest_location_menu_states(
             status = "closed"
         elif menu_status == "empty":
             status = "empty"
+        elif menu_status == "collection_partial":
+            status = "collection_partial"
         elif menu:
             status = "available"
         else:

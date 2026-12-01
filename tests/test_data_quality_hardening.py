@@ -128,18 +128,23 @@ class DataQualityHardeningTests(unittest.TestCase):
         conn = sqlite3.connect(database.DB_NAME)
         try:
             stored = conn.execute(
-                "SELECT price_aed, typeof(price_aed) FROM menu_items WHERE snapshot_id = ? AND item_name = ?",
-                (snapshot_id, "Malformed Price"),
-            ).fetchone()
-            self.assertEqual(stored, ("price approx 12 AED", "text"))
+                "SELECT COUNT(*) FROM menu_items WHERE snapshot_id = ? AND item_name IN (?, ?, ?, ?)",
+                (snapshot_id, "Malformed Price", "Zero Price", "Negative Price", "Infinite Price"),
+            ).fetchone()[0]
+            self.assertEqual(stored, 0)
+            rejected = conn.execute(
+                "SELECT reason, raw_price FROM rejected_menu_items WHERE snapshot_id = ?",
+                (snapshot_id,),
+            ).fetchall()
+            self.assertEqual(len(rejected), 4)
+            self.assertTrue(all(row[0] == "invalid_price" for row in rejected))
+            self.assertIn(("invalid_price", "price approx 12 AED"), rejected)
         finally:
             conn.close()
 
-        report = database.get_data_quality_report()
-        invalid = [issue for issue in report["issues"] if issue["issue_type"] == "invalid_price"]
-        self.assertTrue(any(issue.get("price_issue_reason") == "malformed_source_value" for issue in invalid))
-        self.assertTrue(any(issue.get("price_issue_reason") == "non_positive_source_value" for issue in invalid))
-        self.assertTrue(any(issue.get("price_issue_reason") == "non_finite_source_value" for issue in invalid))
+        quality = database.get_snapshot_collection_quality(snapshot_id)
+        self.assertEqual(quality["completeness_status"], "partial")
+        self.assertEqual(quality["rejected_item_count"], 4)
         self.assertEqual(database.get_price_history(
             restaurant=config.restaurant, country=config.country, city=config.city,
             location=config.location, item="Listed Zero", platform=config.platform, days=3650,
@@ -287,7 +292,7 @@ class DataQualityHardeningTests(unittest.TestCase):
                 _get_guest_data("TEST", 25, 55)
         request.assert_called_once()
 
-    def test_invalid_collection_price_is_failed_before_snapshot_persistence(self):
+    def test_all_invalid_collection_prices_are_recorded_and_collection_fails(self):
         configuration = SimpleNamespace(
             platform="Talabat", country="UAE", city="Dubai", restaurant="Invalid Price Cafe",
             location="Marina", url="https://example.test", items=(),
@@ -308,8 +313,18 @@ class DataQualityHardeningTests(unittest.TestCase):
             result = database.execute_collection_run(configuration=configuration)
 
         self.assertEqual(result["status"], "failed")
-        self.assertIn("invalid price", result["error"])
-        self.assertEqual(database.list_snapshots(restaurant=configuration.restaurant), [])
+        self.assertIn("no valid menu items", result["error"])
+        snapshots = database.list_snapshots(restaurant=configuration.restaurant)
+        self.assertEqual(len(snapshots), 1)
+        snapshot_id = snapshots[0]["id"]
+        conn = sqlite3.connect(database.DB_NAME)
+        try:
+            self.assertEqual(conn.execute(
+                "SELECT COUNT(*) FROM rejected_menu_items WHERE snapshot_id = ?",
+                (snapshot_id,),
+            ).fetchone()[0], 1)
+        finally:
+            conn.close()
         self.assertEqual(database.get_collection_runs(limit=1)[0]["status"], "failed")
 
         database.save_data({
@@ -330,7 +345,7 @@ class DataQualityHardeningTests(unittest.TestCase):
                 "location": configuration.location, "url": configuration.url, "items": [],
             })
         self.assertEqual(response.status_code, 502)
-        self.assertEqual(len(database.list_snapshots(restaurant=configuration.restaurant)), 1)
+        self.assertEqual(len(database.list_snapshots(restaurant=configuration.restaurant)), 3)
         self.assertEqual(database.get_collection_runs(limit=1)[0]["status"], "failed")
         comparison = database.compare_basket(
             restaurant=configuration.restaurant, country=configuration.country,
@@ -341,13 +356,18 @@ class DataQualityHardeningTests(unittest.TestCase):
         self.assertFalse(talabat["available"])
         self.assertEqual(talabat["current_availability"], "collection_failed")
 
-    def test_cli_rejects_invalid_prices_before_reporting_success_or_saving(self):
+    def test_cli_records_all_invalid_prices_and_reports_failure(self):
         configuration = SimpleNamespace(
             platform="Talabat", country="UAE", city="Dubai", restaurant="CLI Price Cafe",
             location="Marina", url="https://example.test", items=(),
         )
         payload = {
-            "items": [], "menu_items": [{"name": "Bad Burger", "price_aed": 0, "available": True}],
+            "platform": configuration.platform, "country": configuration.country,
+            "city": configuration.city, "restaurant": configuration.restaurant,
+            "location": configuration.location, "collected_at": datetime.now(timezone.utc).isoformat(),
+            "rating": None, "delivery_fee_aed": None, "service_fee_aed": None,
+            "discount_aed": None, "eta_minutes": None, "items": [],
+            "menu_items": [{"name": "Bad Burger", "price_aed": 0, "available": True}],
         }
         collector = SimpleNamespace(
             collect=lambda **kwargs: SimpleNamespace(to_dict=lambda: payload),
@@ -365,9 +385,9 @@ class DataQualityHardeningTests(unittest.TestCase):
                 patch.object(main, "_selected_configuration", return_value=configuration), \
                 patch.object(main, "create_database"), \
                 patch.object(main, "get_collector", return_value=collector), \
-                patch.object(main, "save_data") as save_data:
+                patch.object(main.config, "OUTPUT_DIR", self.temp_dir.name):
             self.assertEqual(main.main(), 1)
-        save_data.assert_not_called()
+        self.assertEqual(len(database.list_snapshots(restaurant=configuration.restaurant)), 2)
         self.assertEqual(database.get_collection_runs(limit=1)[0]["status"], "failed")
         comparison = database.compare_basket(
             restaurant=configuration.restaurant, country=configuration.country,

@@ -1618,13 +1618,29 @@ def collect(request: CollectionRequest) -> CollectionResponse:
         restaurant=request.restaurant,
     )
     snapshot_id = save_data(data, location=request.location)
+    quality = database_module.get_snapshot_collection_quality(snapshot_id)
+    if quality is None:
+        raise HTTPException(status_code=500, detail="Saved collection snapshot could not be read")
+    if quality["valid_item_count"] == 0 and quality["rejected_item_count"] > 0:
+        run_status = "failed"
+        error_message = "Collection produced no valid menu items"
+    elif quality["completeness_status"] == "partial":
+        run_status = "partial"
+        error_message = quality["completeness_reason"] or "Collection produced a partial menu"
+    else:
+        run_status = "success"
+        error_message = None
+    if run_status == "partial":
+        data["menu_status"] = "collection_partial"
     completed_at = datetime.now(timezone.utc).isoformat()
     record_collection_run(
         platform=request.platform, country=request.country, city=request.city,
         restaurant=request.restaurant, location=request.location,
         started_at=started_at, completed_at=completed_at,
         duration_seconds=(datetime.fromisoformat(completed_at) - datetime.fromisoformat(started_at)).total_seconds(),
-        status="success", snapshot_id=snapshot_id,
-        items_collected=len(data.get("menu_items", [])), error_message=None,
+        status=run_status, snapshot_id=snapshot_id,
+        items_collected=quality["valid_item_count"], error_message=error_message,
     )
+    if run_status == "failed":
+        raise HTTPException(status_code=502, detail=error_message)
     return CollectionResponse(snapshot_id=snapshot_id, data=data)

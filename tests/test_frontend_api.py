@@ -373,7 +373,8 @@ class FrontendApiTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         platform = response.json()["platforms"][0]
-        self.assertEqual(platform["status"], "available")
+        self.assertEqual(platform["status"], "collection_partial")
+        self.assertFalse(platform["available"])
         self.assertEqual(platform["freshness_status"], "stale")
         self.assertTrue(platform["should_refresh"])
         self.assertEqual(platform["invalid_item_count"], 3)

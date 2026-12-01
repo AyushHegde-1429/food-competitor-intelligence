@@ -133,7 +133,7 @@ def main() -> int:
             platform = configuration.get("platform", "unknown")
             location = configuration.get("location")
             print(f"[{status.upper()}] {platform} / {restaurant} / {location or 'n/a'}")
-            if status == "failed":
+            if status in {"failed", "partial"}:
                 failed += 1
         synced_locations: set[tuple[str, str, str, str]] = set()
         for result in results:
@@ -204,8 +204,42 @@ def main() -> int:
         print(exc)
         return 1
 
+    snapshot_id = save_data(data, location=configuration.location)
+    quality = database_module.get_snapshot_collection_quality(snapshot_id)
+    if quality is None:
+        print(f"Could not read saved snapshot {snapshot_id}.")
+        return 1
+    if quality["valid_item_count"] == 0 and quality["rejected_item_count"] > 0:
+        error_message = "Collection produced no valid menu items"
+        status = "failed"
+    elif quality["completeness_status"] == "partial":
+        error_message = quality["completeness_reason"] or "Collection produced a partial menu"
+        status = "partial"
+        data["menu_status"] = "collection_partial"
+    else:
+        error_message = None
+        status = "success"
+    completed = datetime.now(timezone.utc)
+    record_collection_run(
+        platform=configuration.platform, country=configuration.country,
+        city=configuration.city, restaurant=configuration.restaurant,
+        location=configuration.location, started_at=started_at,
+        completed_at=completed.isoformat(),
+        duration_seconds=(completed - started).total_seconds(),
+        status=status, snapshot_id=snapshot_id,
+        items_collected=quality["valid_item_count"],
+        error_message=error_message,
+    )
+    if status == "failed":
+        print("\n==============================")
+        print("COLLECTION FAILED")
+        print("==============================")
+        print(error_message)
+        return 1
+
+    heading = "COLLECTION PARTIAL" if status == "partial" else "COLLECTION SUCCESSFUL"
     print("\n==============================")
-    print("COLLECTION SUCCESSFUL")
+    print(heading)
     print("==============================")
     print(json.dumps(data, indent=2, ensure_ascii=False))
 
@@ -217,20 +251,8 @@ def main() -> int:
         json.dump(data, file, indent=2, ensure_ascii=False)
 
     print(f"\nSaved JSON to: {output_path}")
-    snapshot_id = save_data(data, location=configuration.location)
-    completed = datetime.now(timezone.utc)
-    record_collection_run(
-        platform=configuration.platform, country=configuration.country,
-        city=configuration.city, restaurant=configuration.restaurant,
-        location=configuration.location, started_at=started_at,
-        completed_at=completed.isoformat(),
-        duration_seconds=(completed - started).total_seconds(),
-        status="success", snapshot_id=snapshot_id,
-        items_collected=len(data.get("menu_items") or data.get("items", [])),
-        error_message=None,
-    )
     print("Saved data to SQLite database.")
-    return 0
+    return 0 if status == "success" else 1
 
 
 if __name__ == "__main__":
