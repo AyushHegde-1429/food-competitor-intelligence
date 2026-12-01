@@ -76,12 +76,13 @@ is not computed because no original-price field is stored.
 ## Duplicate menu rows and category coverage
 
 Across all snapshots, Talabat has 662 more menu rows than distinct platform
-item IDs (about 9.9%); Noon Food has no excess rows. The duplicates are
-caused by items listed in several menu sections. Saravanaa Bhavan on Talabat
-has about two rows per item. The 6 October Saravanaa snapshot retained 57.7%
-of the 5 October names and is treated as unreliable; the cause is not
-established. Category coverage on distinct items is 9.4% for Talabat and
-82.6% for Noon Food.
+item IDs (about 9.9%); Noon Food has no excess rows. The duplicates
+appear to be caused by items listed in several menu sections. Saravanaa
+Bhavan on Talabat has about two rows per item. The 6 October Saravanaa
+snapshot retained 57.7% of the 5 October names and is treated as unreliable;
+the cause is not established. Category coverage on distinct items is 9.4%
+for Talabat and 82.6% for Noon Food. The real database is migrated only on
+first use of the current code.
 
 ## Matching and measured parity
 
