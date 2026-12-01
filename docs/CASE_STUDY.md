@@ -41,6 +41,16 @@ volatility is not reported because the history is insufficient for its
 minimum snapshot-count and date-span requirements. Discount authenticity
 is not computed because no original-price field is stored.
 
+## Duplicate menu rows and category coverage
+
+Across all snapshots, Talabat has 662 more menu rows than distinct platform
+item IDs (about 9.9%); Noon Food has no excess rows. The duplicates are
+caused by items listed in several menu sections. Saravanaa Bhavan on Talabat
+has about two rows per item. The 6 October Saravanaa snapshot retained 57.7%
+of the 5 October names and is treated as unreliable; the cause is not
+established. Category coverage on distinct items is 9.4% for Talabat and
+82.6% for Noon Food.
+
 ## Menu parity
 
 The eight exact restaurant/location pairs with successful snapshots from
