@@ -64,7 +64,7 @@ class DataQualityHardeningTests(unittest.TestCase):
             "menu_items": menu_items,
         })
 
-    def test_duplicate_names_are_classified_and_original_records_retained(self):
+    def test_duplicate_names_are_classified_after_source_id_deduplication(self):
         config = self._configuration(executable=True)
         names = [
             {"name": "Exact Burger", "price_aed": 10, "category": "Meals", "platform_item_id": "same"},
@@ -89,14 +89,14 @@ class DataQualityHardeningTests(unittest.TestCase):
         classifications = {issue["classification"] for issue in duplicate_groups}
 
         self.assertEqual(classifications, {
-            "exact_duplicate_records", "same_source_item_multiple_records",
+            "same_source_item_multiple_records",
             "normalization_collision", "legitimate_variant_or_modifier",
         })
         collision = next(issue for issue in duplicate_groups if issue["classification"] == "normalization_collision")
         self.assertEqual(collision["original_names"], ["A and B Bowl", "A&B Bowl"])
         self.assertEqual(collision["duplicate_count"], 1)
         self.assertEqual(len(collision["source_records"]), 2)
-        self.assertEqual(report["duplicate_extra_record_count"], 4)
+        self.assertEqual(report["duplicate_extra_record_count"], 3)
 
     def test_invalid_prices_are_retained_as_raw_values_but_excluded_from_analytics(self):
         config = self._configuration(executable=True)

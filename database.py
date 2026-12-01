@@ -12,6 +12,15 @@ from typing import Any, Callable
 
 DB_NAME = os.environ.get("CARTLY_DB_PATH") or "food_competitor.db"
 SQLITE_BUSY_TIMEOUT_MS = 5000
+PROMOTIONAL_MENU_SECTION_LABELS = (
+    "Picks for you",
+    "Offers",
+    "All Time Favorites",
+)
+_PROMOTIONAL_MENU_SECTION_KEYS = {
+    re.sub(r"[^a-z0-9]+", " ", label.casefold()).strip()
+    for label in PROMOTIONAL_MENU_SECTION_LABELS
+}
 
 
 def connect_database() -> sqlite3.Connection:
@@ -96,6 +105,33 @@ def create_database() -> None:
             platform_item_id TEXT,
             FOREIGN KEY (snapshot_id)
                 REFERENCES restaurant_snapshots(id)
+        )
+    """)
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS menu_item_categories (
+            menu_item_id INTEGER NOT NULL,
+            label TEXT NOT NULL,
+            UNIQUE (menu_item_id, label),
+            FOREIGN KEY (menu_item_id) REFERENCES menu_items(id)
+        )
+    """)
+    cursor.execute("""
+        INSERT OR IGNORE INTO menu_item_categories (menu_item_id, label)
+        SELECT id, category FROM menu_items
+        WHERE category IS NOT NULL AND TRIM(category) != ''
+    """)
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS rejected_menu_items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            snapshot_id INTEGER NOT NULL,
+            source_index INTEGER NOT NULL,
+            platform_item_id TEXT,
+            name TEXT NOT NULL,
+            raw_price TEXT,
+            reason TEXT NOT NULL,
+            FOREIGN KEY (snapshot_id) REFERENCES restaurant_snapshots(id)
         )
     """)
 
@@ -298,6 +334,11 @@ def normalize_item_name(name: str) -> str:
     return text
 
 
+def _is_promotional_menu_section(label: Any) -> bool:
+    normalized = re.sub(r"[^a-z0-9]+", " ", str(label or "").casefold()).strip()
+    return normalized in _PROMOTIONAL_MENU_SECTION_KEYS
+
+
 def _current_timestamp() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -312,6 +353,16 @@ def _safe_float(value: Any) -> float | None:
     if math.isnan(numeric) or math.isinf(numeric):
         return None
     return numeric
+
+
+def _menu_item_price_identity(value: Any) -> tuple[str, str]:
+    try:
+        numeric = Decimal(str(value))
+    except (InvalidOperation, ValueError):
+        return "raw", str(value)
+    if numeric.is_finite():
+        return "number", str(numeric.normalize())
+    return "raw", str(value)
 
 
 def _classify_checkout_feedback(*, cartly_known_total: float | None, actual_checkout_total: float | None) -> str:
@@ -2354,6 +2405,68 @@ def save_data(data: dict[str, Any], *, location: str | None = None) -> int:
 
     cursor = conn.cursor()
     cursor.execute("PRAGMA foreign_keys = ON")
+    menu_items = data.get("menu_items", [])
+    identified_items: dict[str, list[tuple[int, dict[str, Any]]]] = {}
+    items_to_save: list[tuple[int, dict[str, Any]]] = []
+    for source_index, menu_item in enumerate(menu_items):
+        platform_item_id = menu_item.get("platform_item_id")
+        if platform_item_id is None or not str(platform_item_id).strip():
+            items_to_save.append((source_index, dict(menu_item)))
+        else:
+            identified_items.setdefault(str(platform_item_id), []).append((source_index, menu_item))
+
+    rejected_items: list[tuple[int, str | None, str, Any, str]] = []
+    for platform_item_id, identified in identified_items.items():
+        explicit_prices = {
+            _menu_item_price_identity(menu_item.get("price_aed"))
+            for _, menu_item in identified
+            if menu_item.get("price_aed") is not None
+        }
+        if len(explicit_prices) > 1:
+            rejected_items.extend(
+                (
+                    source_index,
+                    platform_item_id,
+                    str(menu_item.get("name") or ""),
+                    menu_item.get("price_aed"),
+                    "conflicting_price",
+                )
+                for source_index, menu_item in identified
+            )
+            continue
+
+        source_index, first_item = identified[0]
+        labels: list[str] = []
+        for _, menu_item in identified:
+            label = str(menu_item.get("category") or "").strip()
+            if label and label not in labels:
+                labels.append(label)
+        primary_category = next(
+            (label for label in labels if not _is_promotional_menu_section(label)),
+            None,
+        )
+        selected_item = dict(first_item)
+        selected_item["category"] = primary_category
+        if selected_item.get("price_aed") is None:
+            selected_item["price_aed"] = next(
+                (
+                    menu_item.get("price_aed")
+                    for _, menu_item in identified
+                    if menu_item.get("price_aed") is not None
+                ),
+                None,
+            )
+        selected_item["_category_labels"] = labels
+        items_to_save.append((source_index, selected_item))
+
+    for source_index, menu_item in items_to_save:
+        labels = list(menu_item.get("_category_labels") or [])
+        if not labels:
+            label = str(menu_item.get("category") or "").strip()
+            if label:
+                labels = [label]
+        menu_item["_category_labels"] = labels
+    items_to_save.sort(key=lambda entry: entry[0])
 
     restaurant_name = data["restaurant"]
     if restaurant_name.strip().lower() == "saravana bhavan":
@@ -2420,7 +2533,7 @@ def save_data(data: dict[str, Any], *, location: str | None = None) -> int:
             item["price_aed"],
         ))
 
-    for menu_item in data.get("menu_items", []):
+    for source_index, menu_item in items_to_save:
         cursor.execute("""
             INSERT INTO menu_items (
                 snapshot_id,
@@ -2439,6 +2552,32 @@ def save_data(data: dict[str, Any], *, location: str | None = None) -> int:
             None if menu_item.get("available") is None else int(menu_item["available"]),
             menu_item.get("platform_item_id"),
         ))
+        menu_item_id = cursor.lastrowid
+        if menu_item_id is None:
+            conn.rollback()
+            conn.close()
+            raise RuntimeError("SQLite did not return a menu item ID")
+        cursor.executemany(
+            "INSERT OR IGNORE INTO menu_item_categories (menu_item_id, label) VALUES (?, ?)",
+            [(menu_item_id, label) for label in menu_item["_category_labels"]],
+        )
+
+    for source_index, platform_item_id, name, raw_price, reason in rejected_items:
+        cursor.execute(
+            """
+            INSERT INTO rejected_menu_items (
+                snapshot_id, source_index, platform_item_id, name, raw_price, reason
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                snapshot_id,
+                source_index,
+                platform_item_id,
+                name,
+                None if raw_price is None else str(raw_price),
+                reason,
+            ),
+        )
 
     observed_at = data.get("collected_at") or data.get("collection_timestamp") or _current_timestamp()
     cursor.execute(
@@ -2463,7 +2602,7 @@ def save_data(data: dict[str, Any], *, location: str | None = None) -> int:
         ),
     )
 
-    for menu_item in data.get("menu_items", []):
+    for menu_item in menu_items:
         cursor.execute(
             """
             INSERT INTO availability_observations (
