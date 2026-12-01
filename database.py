@@ -3947,7 +3947,32 @@ def compare_basket(
                 "collected_at": None, "latest_collection_status": None,
             })
             selected_snapshot = menu_state["snapshot"]
-            menu = menu_state["menu"] if menu_state["status"] == "available" else {}
+            menu = (
+                menu_state["menu"]
+                if menu_state["status"] in {"available", "collection_partial"}
+                else {}
+            )
+            snapshot_is_partial = (
+                selected_snapshot is not None
+                and str(selected_snapshot["completeness_status"] or "").casefold() == "partial"
+            )
+            rejected_items_by_name: dict[str, str] = {}
+            if selected_snapshot is not None:
+                rejected_rows = conn.execute(
+                    """
+                    SELECT name, reason
+                    FROM rejected_menu_items
+                    WHERE snapshot_id = ?
+                    ORDER BY source_index
+                    """,
+                    (selected_snapshot["id"],),
+                ).fetchall()
+                for rejected_row in rejected_rows:
+                    rejected_key = _normalize_name(rejected_row["name"])
+                    if rejected_key:
+                        rejected_items_by_name.setdefault(
+                            rejected_key, str(rejected_row["reason"] or "rejected_price"),
+                        )
 
             matched_items: list[dict[str, Any]] = []
             missing_items: list[dict[str, Any]] = []
@@ -3967,6 +3992,13 @@ def compare_basket(
                         "line_total": None,
                         "available": False,
                     }
+                    requested_key = _normalize_name(requested["name"])
+                    if requested_key in rejected_items_by_name:
+                        missing_item["reason"] = "rejected_price"
+                        missing_item["availability_note"] = "Price was rejected during collection"
+                    elif snapshot_is_partial:
+                        missing_item["reason"] = "not_found_in_incomplete_capture"
+                        missing_item["availability_note"] = "Not found in an incomplete capture"
                     missing_items.append(missing_item)
                     basket_items.append(missing_item)
                     continue
@@ -4035,6 +4067,8 @@ def compare_basket(
                 cost_values=cost_values,
                 freshness_status=freshness["freshness_status"] or "stale",
             )
+            if snapshot_is_partial:
+                confidence = "low"
             unknown_cost_components = [name for name, value in cost_values.items() if value is None]
             estimated_service_fee = estimate_service_fee(
                 platform,
@@ -4058,6 +4092,10 @@ def compare_basket(
             confidence_reasons: list[str] = []
             if not complete:
                 confidence_reasons.append("requested_basket_incomplete")
+            if snapshot_is_partial:
+                confidence_reasons.append("snapshot_partial_capture")
+            if any(item.get("reason") == "rejected_price" for item in missing_items):
+                confidence_reasons.append("requested_item_price_rejected")
             if freshness["freshness_status"] == "stale":
                 confidence_reasons.append("snapshot_stale")
             elif freshness["freshness_status"] is None:
@@ -4079,6 +4117,8 @@ def compare_basket(
                 trust_confidence = "MEDIUM"
             else:
                 trust_confidence = "HIGH"
+            if snapshot_is_partial:
+                trust_confidence = "LOW"
 
             platform_result = {
                 "platform": platform,
@@ -4120,6 +4160,7 @@ def compare_basket(
                 "checkout_validation_sample_count": validation_sample_count,
                 "_rating": selected_snapshot["rating"] if available else None,
                 "_eta_minutes": selected_snapshot["eta_minutes"] if available else None,
+                "_snapshot_is_partial": snapshot_is_partial,
                 "_cost_coverage": frozenset(name for name, value in cost_values.items() if value is not None),
                 "_subtotal": subtotal,
                 "_known_total_decimal": known_total,
@@ -4208,6 +4249,10 @@ def compare_basket(
             platform_results,
             comparison_basis=comparison_basis,
         )
+        for result in platform_results:
+            if result.pop("_snapshot_is_partial", False):
+                result["score_confidence"] = "low"
+                result["score_reasons"].append("Snapshot is marked partial")
         deal_points: dict[str, int] = {}
         for platform_result in platform_results:
             if not platform_result["complete"]:
@@ -4478,7 +4523,7 @@ def _latest_location_menu_states(
         """
         SELECT id, platform, country, city, restaurant, location, collected_at,
                rating, eta_minutes, delivery_fee_aed, service_fee_aed, discount_aed,
-               store_open, menu_status
+               store_open, menu_status, completeness_status
         FROM restaurant_snapshots
         WHERE CASE WHEN LOWER(restaurant) = 'saravana bhavan'
                    THEN 'saravanaa bhavan' ELSE LOWER(restaurant) END = LOWER(?)

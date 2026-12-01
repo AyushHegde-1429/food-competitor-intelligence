@@ -2,7 +2,7 @@ import os
 import sqlite3
 import tempfile
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import api
 import database
@@ -21,7 +21,10 @@ class SnapshotCompletenessTests(unittest.TestCase):
         database.DB_NAME = self.original_database_path
         self.temp_dir.cleanup()
 
-    def _save(self, restaurant, ids, *, invalid_item=None):
+    def _save(
+        self, restaurant, ids, *, invalid_item=None, collected_at=None,
+        menu_status="available",
+    ):
         collected_at = datetime.now(timezone.utc).isoformat()
         menu_items = [
             {
@@ -45,9 +48,9 @@ class SnapshotCompletenessTests(unittest.TestCase):
             "service_fee_aed": None,
             "discount_aed": None,
             "eta_minutes": None,
-            "collected_at": collected_at,
+            "collected_at": collected_at or datetime.now(timezone.utc).isoformat(),
             "store_open": True,
-            "menu_status": "available",
+            "menu_status": menu_status,
             "items": [],
             "menu_items": menu_items,
         })
@@ -207,9 +210,104 @@ class SnapshotCompletenessTests(unittest.TestCase):
             row for row in comparison["platforms"]
             if row["platform"] == configuration.platform
         )
-        self.assertFalse(result["available"])
-        self.assertFalse(result["complete"])
+        self.assertTrue(result["available"])
+        self.assertTrue(result["complete"])
+        self.assertEqual(result["matched_items"][0]["unit_price"], 20)
         self.assertEqual(result["current_availability"], "collection_partial")
+
+    def test_collection_partial_prices_valid_items_and_blocks_rejected_prices(self):
+        snapshot_id = self._save(
+            "Rejected Price Cafe",
+            ["valid-item"],
+            invalid_item={
+                "name": "Rejected Bowl",
+                "price_aed": "around AED 10",
+                "available": True,
+                "platform_item_id": "rejected-item",
+            },
+        )
+        valid = database.compare_basket(
+            restaurant="Rejected Price Cafe",
+            country="UAE",
+            city="Dubai",
+            location="Test Location",
+            items=[{"name": "Item valid-item", "quantity": 2}],
+        )
+        talabat = next(row for row in valid["platforms"] if row["platform"] == "Talabat")
+        self.assertEqual(talabat["snapshot_id"], snapshot_id)
+        self.assertTrue(talabat["available"])
+        self.assertTrue(talabat["complete"])
+        self.assertEqual(talabat["matched_items"][0]["unit_price"], 10)
+        self.assertEqual(talabat["matched_items"][0]["line_total"], 20)
+
+        rejected = database.compare_basket(
+            restaurant="Rejected Price Cafe",
+            country="UAE",
+            city="Dubai",
+            location="Test Location",
+            items=[{"name": "Rejected Bowl", "quantity": 1}],
+        )
+        talabat = next(row for row in rejected["platforms"] if row["platform"] == "Talabat")
+        self.assertTrue(talabat["available"])
+        self.assertFalse(talabat["complete"])
+        self.assertEqual(talabat["missing_items"][0]["reason"], "rejected_price")
+        self.assertEqual(
+            talabat["missing_items"][0]["availability_note"],
+            "Price was rejected during collection",
+        )
+        self.assertIn("requested_item_price_rejected", talabat["confidence_reasons"])
+        self.assertIsNone(rejected["cheapest_platform"])
+
+    def test_name_incomplete_snapshot_explains_absent_items_and_lowers_confidence(self):
+        baseline_time = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+        current_time = datetime.now(timezone.utc).isoformat()
+        self._save(
+            "Name Incomplete Cafe",
+            ["a", "b", "c", "d", "e"],
+            collected_at=baseline_time,
+        )
+        partial_id = self._save(
+            "Name Incomplete Cafe",
+            ["a", "b", "c"],
+            collected_at=current_time,
+        )
+
+        missing = database.compare_basket(
+            restaurant="Name Incomplete Cafe",
+            country="UAE",
+            city="Dubai",
+            location="Test Location",
+            items=[{"name": "Missing Bowl", "quantity": 1}],
+        )
+        talabat = next(row for row in missing["platforms"] if row["platform"] == "Talabat")
+        self.assertEqual(talabat["snapshot_id"], partial_id)
+        self.assertFalse(talabat["complete"])
+        self.assertEqual(
+            talabat["missing_items"][0]["reason"],
+            "not_found_in_incomplete_capture",
+        )
+        self.assertEqual(
+            talabat["missing_items"][0]["availability_note"],
+            "Not found in an incomplete capture",
+        )
+        self.assertIn("snapshot_partial_capture", talabat["confidence_reasons"])
+        self.assertEqual(talabat["confidence"], "low")
+        self.assertEqual(talabat["trust_confidence_level"], "LOW")
+        self.assertIsNone(missing["cheapest_platform"])
+
+        found = database.compare_basket(
+            restaurant="Name Incomplete Cafe",
+            country="UAE",
+            city="Dubai",
+            location="Test Location",
+            items=[{"name": "Item a", "quantity": 1}],
+        )
+        talabat = next(row for row in found["platforms"] if row["platform"] == "Talabat")
+        self.assertTrue(talabat["complete"])
+        self.assertEqual(talabat["matched_items"][0]["unit_price"], 10)
+        self.assertIn("snapshot_partial_capture", talabat["confidence_reasons"])
+        self.assertEqual(talabat["confidence"], "low")
+        self.assertEqual(talabat["trust_confidence_level"], "LOW")
 
     def test_null_price_is_not_rejected(self):
         snapshot_id = self._save(
