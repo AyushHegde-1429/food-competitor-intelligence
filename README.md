@@ -46,6 +46,33 @@ The database contains 52 snapshots with collection-run records, all dated
 2026-10-06, and 46 earlier snapshots without run records, dated 2026-09-02
 through 2026-10-05. Data reliability is under review.
 
+## What the history can and cannot show
+
+The database contains 98 snapshots, including 46 without collection-run
+records; 27 of those 46 have no menu rows. The usable multi-date price
+comparisons are the 2026-10-05 to 2026-10-06 pairs and the 2026-09-08 to
+2026-10-06 McDonald's / Dubai Media City / Talabat pair. Other populated
+snapshots do not establish additional multi-date comparisons for this study.
+
+Across 16 restaurant/location/platform identities with 2,579 shared priced
+items on 2026-10-05 and 2026-10-06, four item prices changed. The median
+absolute percentage change was 0%; the maximum was 66.67%. There were 18
+distinct normalized item names added and 92 removed between the paired
+menus. The four price changes were KFC / Dubai Silicon Oasis / Noon Food
+sauces, each changing from AED 3.00 to AED 1.00.
+
+For McDonald's / Dubai Media City / Talabat, 217 shared priced items were
+compared between 2026-09-08 and 2026-10-06. Two prices changed; the median
+absolute percentage change was 0%, the maximum was 2.70%, with 10 names
+added and 8 removed. Hot Honey McCrispy Medium Meal changed from AED 37.00
+to AED 36.00; Hot Honey McCrispy Large Meal changed from AED 40.00 to AED
+39.00.
+
+These are two-date snapshot comparisons, not evidence of a trend. Price
+volatility is not reported because the history is insufficient for its
+minimum snapshot-count and date-span requirements. Discount authenticity
+is not computed because no original-price field is stored.
+
 ## Matching and measured parity
 
 Basket matching is exact-normalized, not fuzzy. The basket eligibility helper
