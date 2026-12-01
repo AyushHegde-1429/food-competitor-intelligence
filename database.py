@@ -485,6 +485,43 @@ def get_collection_runs(*, limit: int = 50) -> list[dict[str, Any]]:
     return [dict(row) for row in rows]
 
 
+def get_latest_usable_snapshots(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    """Return the newest snapshot per identity, excluding failed-run snapshots."""
+    previous_row_factory = conn.row_factory
+    conn.row_factory = sqlite3.Row
+    try:
+        rows = conn.execute(
+            """
+            WITH usable_snapshots AS (
+                SELECT s.*,
+                       ROW_NUMBER() OVER (
+                           PARTITION BY
+                               LOWER(TRIM(s.platform)),
+                               LOWER(CASE WHEN LOWER(TRIM(s.restaurant)) = 'saravana bhavan'
+                                          THEN 'saravanaa bhavan' ELSE TRIM(s.restaurant) END),
+                               LOWER(TRIM(COALESCE(s.country, ''))),
+                               LOWER(TRIM(COALESCE(s.city, ''))),
+                               LOWER(TRIM(COALESCE(s.location, '')))
+                           ORDER BY s.collected_at DESC, s.id DESC
+                       ) AS snapshot_rank
+                FROM restaurant_snapshots s
+                WHERE NOT EXISTS (
+                    SELECT 1
+                    FROM collection_runs r
+                    WHERE r.snapshot_id = s.id
+                      AND LOWER(TRIM(r.status)) IN ('failed', 'error')
+                )
+            )
+            SELECT *
+            FROM usable_snapshots
+            WHERE snapshot_rank = 1
+            """
+        ).fetchall()
+        return [dict(row) for row in rows]
+    finally:
+        conn.row_factory = previous_row_factory
+
+
 COLLECTION_STALE_DAYS = 7
 SNAPSHOT_STALE_DAYS = 30
 COLLECTION_FAILURE_STREAK_THRESHOLD = 3
@@ -555,6 +592,9 @@ def get_collection_health_report(
             + "ORDER BY s.collected_at, s.id",
             snapshots_values,
         ).fetchall()
+        latest_usable_snapshot_ids = {
+            row["id"] for row in get_latest_usable_snapshots(conn)
+        }
         run_snapshot_ids = sorted({row["snapshot_id"] for row in runs if row["snapshot_id"] is not None})
         linked_snapshots_by_id: dict[int, sqlite3.Row] = {}
         if run_snapshot_ids:
@@ -708,10 +748,11 @@ def get_collection_health_report(
                 snapshot_time = _parse_snapshot_time(snapshot["collected_at"])
                 if snapshot_time is None:
                     continue
-                current_snapshot = latest_snapshot_by_context.get(key)
-                if current_snapshot is None or snapshot_time > current_snapshot[0]:
-                    latest_snapshot_by_context[key] = (snapshot_time, snapshot["collected_at"], snapshot["id"])
-                    latest_snapshot_row_by_context[key] = snapshot
+                if snapshot["id"] in latest_usable_snapshot_ids:
+                    current_snapshot = latest_snapshot_by_context.get(key)
+                    if current_snapshot is None or snapshot_time > current_snapshot[0]:
+                        latest_snapshot_by_context[key] = (snapshot_time, snapshot["collected_at"], snapshot["id"])
+                        latest_snapshot_row_by_context[key] = snapshot
                 count = snapshot_item_counts.get(snapshot["id"], 0)
                 if snapshot_time < stale_snapshot_cutoff:
                     issue("stale_snapshot", f"Snapshot is older than {SNAPSHOT_STALE_DAYS} days.", "warning", context,
@@ -937,7 +978,7 @@ def get_collection_health_report(
                 linked_snapshots_by_id.get(latest_run["snapshot_id"])
                 if latest_run and latest_run["snapshot_id"] is not None else None
             )
-            if linked_snapshot is not None:
+            if linked_snapshot is not None and linked_snapshot["id"] in latest_usable_snapshot_ids:
                 linked_time = _parse_snapshot_time(linked_snapshot["collected_at"])
                 current_time = _parse_snapshot_time(latest_snapshot["collected_at"]) if latest_snapshot else None
                 if current_time is None or (linked_time is not None and linked_time >= current_time):
@@ -4571,6 +4612,11 @@ def get_menu_price_history(
                     = LOWER(?)
                 AND LOWER(country) = LOWER(?)
                 AND LOWER(city) = LOWER(?)
+                AND NOT EXISTS (
+                    SELECT 1 FROM collection_runs r
+                    WHERE r.snapshot_id = restaurant_snapshots.id
+                      AND LOWER(TRIM(r.status)) IN ('failed', 'error')
+                )
             ORDER BY collected_at DESC, id DESC
             """,
             (platform, _canonical_restaurant(restaurant), country, city),
@@ -4610,9 +4656,26 @@ def get_menu_price_history(
         )
         latest_state = next(
             (state for name, state in latest_states.items() if name.casefold() == platform.casefold()),
-            {"menu": {}, "status": "no_data", "collected_at": None},
+            {"snapshot": None, "menu": {}, "status": "no_data", "collected_at": None},
         )
-        current_match = latest_state["menu"].get(target)
+        latest_usable_snapshot = next(
+            (
+                snapshot for snapshot in get_latest_usable_snapshots(conn)
+                if snapshot["platform"].casefold() == platform.casefold()
+                and _canonical_restaurant(snapshot["restaurant"]).casefold()
+                    == _canonical_restaurant(restaurant).casefold()
+                and snapshot["country"].casefold() == country.casefold()
+                and snapshot["city"].casefold() == city.casefold()
+                and _location_matches(snapshot["location"], location)
+            ),
+            None,
+        )
+        latest_menu = (
+            _basket_menu_items(conn, latest_usable_snapshot["id"])
+            if latest_state["snapshot"] is not None and latest_usable_snapshot is not None
+            else {}
+        )
+        current_match = latest_menu.get(target)
         current_availability = (
             "available" if current_match is not None
             else "item_unavailable_or_unlisted" if latest_state["status"] == "available"
@@ -5197,39 +5260,53 @@ def get_analytics(*, limit: int = 500) -> dict[str, Any]:
     ).fetchall()
     cheapest_by_item = [dict(row) for row in cheapest_rows[:limit]]
 
-    price_change_rows = conn.execute(
-        f"""
-            WITH observations AS (
-                SELECT s.platform, p.item_name AS item, p.price_aed AS price,
-                       s.collected_at,
-                       ROW_NUMBER() OVER (
-                           PARTITION BY s.platform, p.item_name
-                           ORDER BY s.collected_at ASC, p.id ASC
-                       ) AS first_row,
-                       ROW_NUMBER() OVER (
-                           PARTITION BY s.platform, p.item_name
-                           ORDER BY s.collected_at DESC, p.id DESC
-                       ) AS last_row
-                FROM restaurant_snapshots s
-                JOIN item_prices p ON p.snapshot_id = s.id
-                WHERE {_valid_price_sql("p.price_aed")}
-            )
-            SELECT first_obs.platform, first_obs.item,
-                   first_obs.price AS earliest_price,
-                   last_obs.price AS latest_price,
-                   last_obs.price - first_obs.price AS price_change,
-                   first_obs.collected_at AS earliest_collected_at,
-                   last_obs.collected_at AS latest_collected_at
-            FROM observations first_obs
-            JOIN observations last_obs
-              ON last_obs.platform = first_obs.platform
-             AND last_obs.item = first_obs.item
-            WHERE first_obs.first_row = 1 AND last_obs.last_row = 1
-            ORDER BY first_obs.item, first_obs.platform
-            LIMIT ?
-        """,
-        (limit + 1,),
-    ).fetchall()
+    latest_snapshot_ids = [
+        row["id"] for row in get_latest_usable_snapshots(conn)
+    ]
+    if latest_snapshot_ids:
+        placeholders = ",".join("?" for _ in latest_snapshot_ids)
+        price_change_rows = conn.execute(
+            f"""
+                WITH earliest_observations AS (
+                    SELECT s.platform, p.item_name AS item, p.price_aed AS price,
+                           s.collected_at,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY s.platform, p.item_name
+                               ORDER BY s.collected_at ASC, p.id ASC
+                           ) AS first_row
+                    FROM restaurant_snapshots s
+                    JOIN item_prices p ON p.snapshot_id = s.id
+                    WHERE {_valid_price_sql("p.price_aed")}
+                ), latest_observations AS (
+                    SELECT s.platform, p.item_name AS item, p.price_aed AS price,
+                           s.collected_at,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY s.platform, p.item_name
+                               ORDER BY s.collected_at DESC, p.id DESC
+                           ) AS last_row
+                    FROM restaurant_snapshots s
+                    JOIN item_prices p ON p.snapshot_id = s.id
+                    WHERE {_valid_price_sql("p.price_aed")}
+                      AND s.id IN ({placeholders})
+                )
+                SELECT first_obs.platform, first_obs.item,
+                       first_obs.price AS earliest_price,
+                       last_obs.price AS latest_price,
+                       last_obs.price - first_obs.price AS price_change,
+                       first_obs.collected_at AS earliest_collected_at,
+                       last_obs.collected_at AS latest_collected_at
+                FROM earliest_observations first_obs
+                JOIN latest_observations last_obs
+                  ON last_obs.platform = first_obs.platform
+                 AND last_obs.item = first_obs.item
+                WHERE first_obs.first_row = 1 AND last_obs.last_row = 1
+                ORDER BY first_obs.item, first_obs.platform
+                LIMIT ?
+            """,
+            (*latest_snapshot_ids, limit + 1),
+        ).fetchall()
+    else:
+        price_change_rows = []
     price_changes = [dict(row) for row in price_change_rows[:limit]]
     conn.close()
 

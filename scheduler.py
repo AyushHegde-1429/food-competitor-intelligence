@@ -6,7 +6,6 @@ import argparse
 import json
 import os
 import random
-import sqlite3
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -143,10 +142,7 @@ def collection_health(
             "SELECT last_run_at, targets_ok, targets_failed, blocked_hosts "
             "FROM scheduler_heartbeat WHERE id = 1"
         ).fetchone()
-        snapshots = conn.execute(
-            "SELECT platform, MAX(collected_at) AS collected_at "
-            "FROM restaurant_snapshots GROUP BY platform"
-        ).fetchall()
+        snapshots = database.get_latest_usable_snapshots(conn)
     finally:
         conn.close()
     heartbeat = (
@@ -164,7 +160,13 @@ def collection_health(
             "blocked_hosts": [],
         }
     )
-    latest_by_platform = {row[0]: row[1] for row in snapshots}
+    latest_by_platform: dict[str, str] = {}
+    for row in snapshots:
+        platform = row["platform"]
+        collected_at = row["collected_at"]
+        current = latest_by_platform.get(platform)
+        if current is None or collected_at > current:
+            latest_by_platform[platform] = collected_at
     platforms = []
     for platform in sorted(set(latest_by_platform) | {"Talabat", "Noon Food"}):
         collected_at = latest_by_platform.get(platform)
