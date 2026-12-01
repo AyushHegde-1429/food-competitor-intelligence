@@ -2,6 +2,7 @@ import hashlib
 import io
 import json
 import os
+import sqlite3
 import tempfile
 import unittest
 from datetime import datetime, timezone
@@ -27,7 +28,10 @@ class ProductionReportTests(unittest.TestCase):
         collected_at = datetime.now(timezone.utc).isoformat()
         item_names = ("Burger", "Fries", "Soda")
         for platform, price in (("Talabat", 10), ("Noon Food", 12)):
-            items = [{"name": name, "price_aed": price} for name in item_names]
+            items = [
+                {"name": name, "price_aed": price, "platform_item_id": f"{platform}-{index}"}
+                for index, name in enumerate(item_names)
+            ]
             database.save_data({
                 "platform": platform, "country": "UAE", "city": "Dubai",
                 "restaurant": "Report Cafe", "location": "Marina", "rating": None,
@@ -35,6 +39,22 @@ class ProductionReportTests(unittest.TestCase):
                 "eta_minutes": None, "collected_at": collected_at,
                 "items": items, "menu_items": items,
             })
+        conn = sqlite3.connect(database.DB_NAME)
+        try:
+            snapshot_id = conn.execute(
+                "SELECT id FROM restaurant_snapshots WHERE platform = 'Talabat'"
+            ).fetchone()[0]
+            conn.execute(
+                """
+                INSERT INTO menu_items (
+                    snapshot_id, item_name, price_aed, category, available, platform_item_id
+                ) VALUES (?, 'Burger', 10, 'Meals', 1, 'Talabat-0')
+                """,
+                (snapshot_id,),
+            )
+            conn.commit()
+        finally:
+            conn.close()
         for item_name in item_names:
             canonical = database.ensure_canonical_item(
                 restaurant="Report Cafe", canonical_name=item_name
@@ -65,11 +85,14 @@ class ProductionReportTests(unittest.TestCase):
         self.assertEqual(before_hash, after_hash)
         self.assertEqual(result["summary"]["valid_price_gap_comparisons"], 1)
         self.assertEqual(result["summary"]["comparable_item_observations"], 3)
+        self.assertEqual(result["summary"]["menu_rows"], 7)
+        self.assertEqual(result["summary"]["distinct_items"], 6)
         self.assertIn("Report Cafe", report_text)
         self.assertIn("Talabat", report_text)
         self.assertIn("Noon Food", report_text)
         self.assertIn("2.00", report_text)
         self.assertIn("Production database writes: `none`", report_text)
+        self.assertIn("menu rows: **7**; distinct items: **6**", report_text)
         self.assertIn("Reason/classification", report_text)
         self.assertIn("Source value", report_text)
 

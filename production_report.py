@@ -272,8 +272,12 @@ def _analyze_snapshot(source_path: Path, source_hash: str) -> dict[str, Any]:
         overall = database.get_overall_health_report()
         quality = overall["data_quality"]
         collection_runs = conn.execute("SELECT * FROM collection_runs ORDER BY started_at, id").fetchall()
+        menu_row_count = conn.execute("SELECT COUNT(*) FROM menu_items").fetchone()[0]
+        distinct_item_count = sum(database._distinct_menu_item_counts(conn).values())
         summary = {
             "snapshots": len(snapshots),
+            "menu_rows": menu_row_count,
+            "distinct_items": distinct_item_count,
             "restaurants_with_data": len(restaurants),
             "restaurant_location_scopes": len(scopes),
             "platforms_represented": len(platforms),
@@ -307,7 +311,7 @@ def _analyze_snapshot(source_path: Path, source_hash: str) -> dict[str, Any]:
             f"- Data-quality findings: **{quality['errors']} errors**, **{quality['warnings']} warnings**, **{quality['informational_findings']} informational**.",
             "- These are internal persisted-data findings only. No live platform accuracy or checkout accuracy is claimed.",
             "", "## B. Dataset Coverage", "",
-            f"- Snapshots: **{len(snapshots)}**; menu rows: **{conn.execute('SELECT COUNT(*) FROM menu_items').fetchone()[0]}**; fee observations: **{conn.execute('SELECT COUNT(*) FROM fee_observations').fetchone()[0]}**.",
+            f"- Snapshots: **{len(snapshots)}**; menu rows: **{menu_row_count}**; distinct items: **{distinct_item_count}** (across snapshots); fee observations: **{conn.execute('SELECT COUNT(*) FROM fee_observations').fetchone()[0]}**.",
             f"- Restaurants: **{len(restaurants)}**; platforms: **{len(platforms)}** ({', '.join(sorted(platforms)) or 'Unavailable'}); non-empty locations: **{len(locations)}**.",
             f"- Latest snapshot freshness bands: fresh **{freshness_counts['fresh']}**, recent **{freshness_counts['recent']}**, aging **{freshness_counts['aging']}**, stale **{freshness_counts['stale']}**, unavailable **{freshness_counts['unavailable']}**.",
             "", "### Restaurant/Location Platform Coverage", "",

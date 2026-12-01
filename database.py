@@ -346,6 +346,31 @@ def normalize_item_name(name: str) -> str:
     return text
 
 
+def _distinct_menu_item_key(
+    platform_item_id: Any,
+    item_name: Any,
+    row_id: Any,
+) -> str:
+    if platform_item_id is not None and str(platform_item_id).strip():
+        return f"id:{str(platform_item_id).strip()}"
+    normalized_name = normalize_item_name(str(item_name or ""))
+    return f"name:{normalized_name}" if normalized_name else f"row:{row_id}"
+
+
+def _distinct_menu_item_counts(conn: sqlite3.Connection) -> dict[int, int]:
+    keys_by_snapshot: defaultdict[int, set[str]] = defaultdict(set)
+    rows = conn.execute(
+        "SELECT id, snapshot_id, item_name, platform_item_id FROM menu_items"
+    ).fetchall()
+    for row in rows:
+        keys_by_snapshot[row["snapshot_id"]].add(
+            _distinct_menu_item_key(
+                row["platform_item_id"], row["item_name"], row["id"],
+            )
+        )
+    return {snapshot_id: len(keys) for snapshot_id, keys in keys_by_snapshot.items()}
+
+
 def _is_promotional_menu_section(label: Any) -> bool:
     normalized = re.sub(r"[^a-z0-9]+", " ", str(label or "").casefold()).strip()
     return normalized in _PROMOTIONAL_MENU_SECTION_KEYS
@@ -545,6 +570,7 @@ def get_collection_health_report(
             row["snapshot_id"]: row["item_count"]
             for row in conn.execute("SELECT snapshot_id, COUNT(*) AS item_count FROM menu_items GROUP BY snapshot_id")
         }
+        distinct_menu_counts = _distinct_menu_item_counts(conn)
         legacy_item_counts = {
             row["snapshot_id"]: row["item_count"]
             for row in conn.execute(
@@ -553,12 +579,12 @@ def get_collection_health_report(
             )
         }
         snapshot_item_counts = {
-            snapshot["id"]: menu_counts.get(snapshot["id"], 0) or legacy_item_counts.get(snapshot["id"], 0)
+            snapshot["id"]: distinct_menu_counts.get(snapshot["id"], 0) or legacy_item_counts.get(snapshot["id"], 0)
             for snapshot in snapshots
         }
         for snapshot_id in linked_snapshots_by_id:
             snapshot_item_counts.setdefault(
-                snapshot_id, menu_counts.get(snapshot_id, 0) or legacy_item_counts.get(snapshot_id, 0)
+                snapshot_id, distinct_menu_counts.get(snapshot_id, 0) or legacy_item_counts.get(snapshot_id, 0)
             )
 
         contexts: dict[tuple[str, str, str, str, str], dict[str, Any]] = {}
@@ -921,7 +947,10 @@ def get_collection_health_report(
             freshness = get_snapshot_freshness(latest_snapshot["collected_at"]) if latest_snapshot else None
             summary["freshness_status"] = freshness["freshness_status"] if freshness else None
             summary["latest_snapshot_id"] = latest_snapshot["id"] if latest_snapshot else None
-            summary["latest_menu_item_count"] = menu_count
+            summary["latest_menu_item_count"] = (
+                distinct_menu_counts.get(latest_snapshot["id"], 0)
+                if latest_snapshot is not None else None
+            )
             summary["latest_legacy_item_price_count"] = legacy_item_count
             summary["latest_menu_status"] = latest_snapshot["menu_status"] if latest_snapshot else None
             summary["latest_run_status"] = latest_run["status"] if latest_run else None
@@ -3200,14 +3229,28 @@ def get_current_menu(
             if snapshot is not None and status not in blocked_statuses:
                 rows = conn.execute(
                     """
-                    SELECT item_name, price_aed, category, available, platform_item_id
-                    FROM menu_items
-                    WHERE snapshot_id = ?
-                                            AND cartly_casefold_contains(item_name, ?) = 1
+                    WITH ranked_menu_items AS (
+                        SELECT id, item_name, price_aed, category, available, platform_item_id,
+                               ROW_NUMBER() OVER (
+                                   PARTITION BY CASE
+                                       WHEN platform_item_id IS NOT NULL
+                                            AND TRIM(platform_item_id) != ''
+                                       THEN 'id:' || TRIM(platform_item_id)
+                                       ELSE 'row:' || id
+                                   END
+                                   ORDER BY id
+                               ) AS duplicate_rank
+                        FROM menu_items
+                        WHERE snapshot_id = ?
+                    )
+                    SELECT id, item_name, price_aed, category, available, platform_item_id
+                    FROM ranked_menu_items
+                    WHERE duplicate_rank = 1
+                      AND cartly_casefold_contains(item_name, ?) = 1
                     ORDER BY lower(item_name), id
                     LIMIT ?
                     """,
-                                        (snapshot["id"], query or "", limit + 1),
+                    (snapshot["id"], query or "", limit + 1),
                 ).fetchall()
                 items_truncated = len(rows) > limit
                 for row in rows:
@@ -4783,18 +4826,31 @@ def get_menu_intelligence(
             snapshot_id = data["snapshot"]["id"]
             inventories[platform] = _menu_parity_inventory(conn, snapshot_id)
             counts: dict[str, int] = {}
-            counted_items: set[str] = set()
             rows = conn.execute(
-                "SELECT item_name, category FROM menu_items WHERE snapshot_id=?",
+                """
+                SELECT m.id, m.item_name, m.platform_item_id, m.category, c.label
+                FROM menu_items m
+                LEFT JOIN menu_item_categories c ON c.menu_item_id = m.id
+                WHERE m.snapshot_id = ?
+                """,
                 (snapshot_id,),
             ).fetchall()
+            grouped_categories: dict[str, dict[str, set[str]]] = {}
             for row in rows:
-                key = _normalize_name(row["item_name"] or "")
-                if key not in data["menu"] or key in counted_items:
+                normalized_name = _normalize_name(row["item_name"] or "")
+                if normalized_name not in data["menu"]:
                     continue
-                category = (row["category"] or "Uncategorized").strip() or "Uncategorized"
-                counts[category] = counts.get(category, 0) + 1
-                counted_items.add(key)
+                item_key = _distinct_menu_item_key(
+                    row["platform_item_id"], row["item_name"], row["id"],
+                )
+                entry = grouped_categories.setdefault(item_key, {"labels": set()})
+                label = str(row["label"] or row["category"] or "").strip()
+                if label and not _is_promotional_menu_section(label):
+                    entry["labels"].add(label)
+            for entry in grouped_categories.values():
+                labels = entry["labels"] or {"Uncategorized"}
+                for category in labels:
+                    counts[category] = counts.get(category, 0) + 1
             categories[platform] = counts
 
         price_gaps: list[dict[str, Any]] = []
@@ -6168,12 +6224,7 @@ def get_data_quality_report() -> dict[str, Any]:
                       menu_status=row["menu_status"], store_open=row["store_open"], reason=reason)
 
         snapshot_rows = conn.execute("SELECT * FROM restaurant_snapshots ORDER BY collected_at, id").fetchall()
-        counts_by_snapshot = {
-            row["snapshot_id"]: row["item_count"]
-            for row in conn.execute(
-                "SELECT snapshot_id, COUNT(*) AS item_count FROM menu_items GROUP BY snapshot_id"
-            ).fetchall()
-        }
+        counts_by_snapshot = _distinct_menu_item_counts(conn)
         snapshots_by_context: dict[tuple[str, str, str, str, str], list[sqlite3.Row]] = defaultdict(list)
         for row in snapshot_rows:
             snapshots_by_context[tuple(
