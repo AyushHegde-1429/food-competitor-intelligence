@@ -70,6 +70,77 @@ class FrontendApiTests(unittest.TestCase):
             })
         self.assertEqual(response.headers["access-control-allow-origin"], "https://two.example")
 
+    def test_cart_compare_exposes_partial_capture_item_reasons_and_confidence(self):
+        baseline_time = datetime.now(timezone.utc) - timedelta(days=1)
+        current_time = datetime.now(timezone.utc)
+        self._save_menu(
+            collected_at=baseline_time.isoformat(),
+            menu_items=[
+                {
+                    "name": f"Item {item_id}",
+                    "price_aed": 10,
+                    "available": True,
+                    "platform_item_id": item_id,
+                }
+                for item_id in ("a", "b", "c", "d", "e")
+            ],
+        )
+        snapshot_id = self._save_menu(
+            collected_at=current_time.isoformat(),
+            menu_items=[
+                {
+                    "name": f"Item {item_id}",
+                    "price_aed": 10,
+                    "available": True,
+                    "platform_item_id": item_id,
+                }
+                for item_id in ("a", "b", "c")
+            ] + [{
+                "name": "Rejected Bowl",
+                "price_aed": "around AED 10",
+                "available": True,
+                "platform_item_id": "rejected-bowl",
+            }],
+        )
+        request = {
+            "restaurant": "McDonald's",
+            "country": "UAE",
+            "city": "Dubai",
+            "location": "Dubai Silicon Oasis",
+            "items": [
+                {"name": "Item a", "quantity": 1},
+                {"name": "Rejected Bowl", "quantity": 1},
+                {"name": "Not Captured Bowl", "quantity": 1},
+            ],
+        }
+
+        response = self.client.post("/cart/compare", json=request)
+
+        self.assertEqual(response.status_code, 200, response.text)
+        talabat = next(
+            row for row in response.json()["platforms"]
+            if row["platform"] == "Talabat"
+        )
+        self.assertEqual(talabat["snapshot_id"], snapshot_id)
+        self.assertEqual(talabat["completeness_status"], "partial")
+        self.assertEqual(
+            {item["requested_name"]: item["reason"] for item in talabat["items"]},
+            {
+                "Item a": None,
+                "Rejected Bowl": "rejected_price",
+                "Not Captured Bowl": "not_found_in_incomplete_capture",
+            },
+        )
+        self.assertEqual(
+            next(
+                item["availability_note"] for item in talabat["items"]
+                if item["requested_name"] == "Not Captured Bowl"
+            ),
+            "Not found in an incomplete capture",
+        )
+        self.assertIn("snapshot_partial_capture", talabat["confidence_reasons"])
+        self.assertEqual(talabat["confidence"], "low")
+
     def test_write_routes_require_a_configured_admin_token(self):
         feedback = {
             "platform": "Talabat",

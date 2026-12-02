@@ -263,6 +263,8 @@ class BasketItemResult(BaseModel):
     unit_price: float | None
     line_total: float | None
     available: bool
+    reason: Literal["rejected_price", "not_found_in_incomplete_capture"] | None = None
+    availability_note: str | None = None
 
 
 class BasketComparisonSummary(BaseModel):
@@ -292,6 +294,7 @@ class BasketPlatformResult(BaseModel):
     platform: str
     available: bool
     status: str
+    completeness_status: Literal["complete", "partial", "unknown"] | None = None
     current_availability: str = "unknown"
     latest_collection_status: str | None = None
     snapshot_id: int | None

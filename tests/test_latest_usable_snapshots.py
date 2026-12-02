@@ -26,7 +26,10 @@ class LatestUsableSnapshotTests(unittest.TestCase):
         database.DB_NAME = self.original_database_path
         self.temp_dir.cleanup()
 
-    def _save(self, *, restaurant, collected_at, menu_status="available", price=10):
+    def _save(
+        self, *, restaurant, collected_at, menu_status="available", price=10,
+        has_menu_row=True,
+    ):
         return database.save_data({
             "platform": "Talabat",
             "country": "UAE",
@@ -41,13 +44,13 @@ class LatestUsableSnapshotTests(unittest.TestCase):
             "collected_at": collected_at.isoformat(),
             "store_open": True,
             "menu_status": menu_status,
-            "items": [{"name": "Burger", "price_aed": price}],
-            "menu_items": [{
+            "items": [{"name": "Burger", "price_aed": price}] if has_menu_row else [],
+            "menu_items": ([{
                 "name": "Burger",
                 "price_aed": price,
                 "available": True,
                 "platform_item_id": "burger-1",
-            }],
+            }] if has_menu_row else []),
         })
 
     def _record_run(self, *, restaurant, status, snapshot_id, at):
@@ -135,6 +138,32 @@ class LatestUsableSnapshotTests(unittest.TestCase):
         platform = self._health_platform()
         self.assertEqual(platform["last_successful_snapshot_at"], partial_time.isoformat())
         self.assertFalse(platform["stale"])
+
+    def test_snapshot_without_menu_rows_is_not_usable(self):
+        baseline_time = self.now - timedelta(hours=2)
+        baseline_id = self._save(
+            restaurant="Empty Latest Cafe",
+            collected_at=baseline_time,
+        )
+        empty_time = self.now - timedelta(minutes=5)
+        empty_id = self._save(
+            restaurant="Empty Latest Cafe",
+            collected_at=empty_time,
+            menu_status="empty",
+            has_menu_row=False,
+        )
+
+        conn = database.connect_database()
+        try:
+            latest = database.get_latest_usable_snapshots(conn)
+        finally:
+            conn.close()
+        latest_by_identity = {
+            row["restaurant"]: row["id"]
+            for row in latest
+        }
+        self.assertEqual(latest_by_identity["Empty Latest Cafe"], baseline_id)
+        self.assertNotEqual(latest_by_identity["Empty Latest Cafe"], empty_id)
 
     def test_all_invalid_failed_run_without_snapshot_does_not_refresh_health(self):
         baseline_time = self.now - timedelta(hours=3)

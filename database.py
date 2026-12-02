@@ -511,6 +511,11 @@ def get_latest_usable_snapshots(conn: sqlite3.Connection) -> list[dict[str, Any]
                     WHERE r.snapshot_id = s.id
                       AND LOWER(TRIM(r.status)) IN ('failed', 'error')
                 )
+                  AND EXISTS (
+                      SELECT 1
+                      FROM menu_items mi
+                      WHERE mi.snapshot_id = s.id
+                  )
             )
             SELECT *
             FROM usable_snapshots
@@ -978,7 +983,8 @@ def get_collection_health_report(
                 linked_snapshots_by_id.get(latest_run["snapshot_id"])
                 if latest_run and latest_run["snapshot_id"] is not None else None
             )
-            if linked_snapshot is not None and linked_snapshot["id"] in latest_usable_snapshot_ids:
+            latest_run_status = str(latest_run["status"] or "").casefold() if latest_run else None
+            if linked_snapshot is not None and latest_run_status not in {"failed", "error"}:
                 linked_time = _parse_snapshot_time(linked_snapshot["collected_at"])
                 current_time = _parse_snapshot_time(latest_snapshot["collected_at"]) if latest_snapshot else None
                 if current_time is None or (linked_time is not None and linked_time >= current_time):
@@ -4152,6 +4158,10 @@ def compare_basket(
                 "estimated_total": None,
                 "total_status": total_status,
                 "complete": complete,
+                "completeness_status": (
+                    selected_snapshot["completeness_status"]
+                    if selected_snapshot is not None else None
+                ),
                 "confidence": confidence,
                 "trust_confidence_level": trust_confidence,
                 "confidence_reasons": confidence_reasons,
@@ -4717,7 +4727,11 @@ def get_menu_price_history(
         )
         latest_menu = (
             _basket_menu_items(conn, latest_usable_snapshot["id"])
-            if latest_state["snapshot"] is not None and latest_usable_snapshot is not None
+            if (
+                latest_state["snapshot"] is not None
+                and latest_usable_snapshot is not None
+                and latest_state["snapshot"]["id"] == latest_usable_snapshot["id"]
+            )
             else {}
         )
         current_match = latest_menu.get(target)
