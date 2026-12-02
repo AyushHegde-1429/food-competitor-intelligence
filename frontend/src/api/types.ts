@@ -101,6 +101,8 @@ export interface MenuParityAnalyticsResponse {
 }
 
 export type BasketPlatformStatus = 'unavailable' | 'complete' | 'partial'
+export type BasketCompletenessStatus = 'complete' | 'partial' | 'unknown' | null
+export type BasketItemReason = 'rejected_price' | 'not_found_in_incomplete_capture'
 export type BasketCurrentAvailability =
   | 'available'
   | 'collection_failed'
@@ -150,6 +152,8 @@ export interface BasketItemResult {
   unit_price: number | null
   line_total: number | null
   available: boolean
+  reason: BasketItemReason | null
+  availability_note: string | null
 }
 
 export interface BasketComparisonSummary {
@@ -176,6 +180,7 @@ export interface BasketPlatformResult {
   platform: string
   available: boolean
   status: BasketPlatformStatus
+  completeness_status: BasketCompletenessStatus
   current_availability: BasketCurrentAvailability
   latest_collection_status: string | null
   snapshot_id: number | null

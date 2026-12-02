@@ -93,6 +93,8 @@ h1 { margin: 0 0 8px; font-size: clamp(32px, 6vw, 48px); line-height: 1.08; }
 .comparison-items { list-style: none; padding: 0; margin: 16px 0; display: grid; gap: 8px; }
 .comparison-items li { display: grid; gap: 4px; padding: 10px; border: 1px solid #deddd4; border-radius: 12px; }
 .missing-items { color: #626458; font-weight: 700; }
+.missing-item-reason { color: #626458; font-weight: 700; }
+.partial-capture-note { margin: 8px 0; padding: 8px 12px; border-left: 3px solid #c5a900; border-radius: 8px; background: #f5f2d8; color: #484637; font-weight: 700; }
 .comparison-costs { display: grid; gap: 8px; margin: 16px 0; }
 .comparison-costs div { display: flex; justify-content: space-between; gap: 12px; }
 .comparison-costs dd { margin: 0; text-align: right; }

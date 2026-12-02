@@ -20,14 +20,15 @@
       "platform": "Talabat",
       "available": true,
       "status": "partial",
+      "completeness_status": "unknown",
       "current_availability": "available",
       "latest_collection_status": "success",
       "snapshot_id": 95,
       "snapshot_location": "Dubai Silicon Oasis",
       "collected_at": "2026-10-06T17:15:48.732744",
-      "age_minutes": 79174,
+      "age_minutes": 82082,
       "freshness_status": "stale",
-      "freshness_label": "Prices may be outdated — checked 54 days ago",
+      "freshness_label": "Prices may be outdated — checked 57 days ago",
       "should_refresh": true,
       "items": [
         {
@@ -36,7 +37,9 @@
           "quantity": 1,
           "unit_price": null,
           "line_total": null,
-          "available": false
+          "available": false,
+          "reason": null,
+          "availability_note": null
         }
       ],
       "matched_items": [],
@@ -47,7 +50,9 @@
           "quantity": 1,
           "unit_price": null,
           "line_total": null,
-          "available": false
+          "available": false,
+          "reason": null,
+          "availability_note": null
         }
       ],
       "item_subtotal": 0.0,
@@ -115,14 +120,15 @@
       "platform": "Noon Food",
       "available": true,
       "status": "partial",
+      "completeness_status": "unknown",
       "current_availability": "available",
       "latest_collection_status": "success",
       "snapshot_id": 74,
       "snapshot_location": "Dubai Silicon Oasis",
       "collected_at": "2026-10-06T17:15:04.254672",
-      "age_minutes": 79174,
+      "age_minutes": 82082,
       "freshness_status": "stale",
-      "freshness_label": "Prices may be outdated — checked 54 days ago",
+      "freshness_label": "Prices may be outdated — checked 57 days ago",
       "should_refresh": true,
       "items": [
         {
@@ -131,7 +137,9 @@
           "quantity": 1,
           "unit_price": null,
           "line_total": null,
-          "available": false
+          "available": false,
+          "reason": null,
+          "availability_note": null
         }
       ],
       "matched_items": [],
@@ -142,7 +150,9 @@
           "quantity": 1,
           "unit_price": null,
           "line_total": null,
-          "available": false
+          "available": false,
+          "reason": null,
+          "availability_note": null
         }
       ],
       "item_subtotal": 0.0,

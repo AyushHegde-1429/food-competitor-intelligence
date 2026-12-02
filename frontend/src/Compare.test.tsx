@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import Compare, { comparisonErrorMessage } from './Compare'
@@ -12,6 +12,7 @@ import type {
   BasketComparisonResponse,
   BasketComponentScores,
   BasketItemRequest,
+  BasketItemReason,
   BasketItemResult,
   BasketPlatformResult,
   BasketServiceFeeBasis,
@@ -62,7 +63,35 @@ function itemResult(
     unit_price: unitPrice,
     line_total: unitPrice,
     available: matchedName !== null,
+    reason: null,
+    availability_note: null,
   }
+}
+
+function withPartialCaptureReason(reason: BasketItemReason): BasketComparisonResponse {
+  const response = structuredClone(realCompleteFixture)
+  const platform = response.platforms[0]
+  const requestedName = reason === 'rejected_price' ? 'Rejected Bowl' : 'Not Captured Bowl'
+  const item: BasketItemResult = {
+    ...itemResult(requestedName, null, null),
+    reason,
+    availability_note: reason === 'rejected_price'
+      ? 'Price was rejected during collection'
+      : 'Not found in an incomplete capture',
+  }
+  platform.status = 'partial'
+  platform.completeness_status = 'partial'
+  platform.items = [item]
+  platform.matched_items = []
+  platform.missing_items = [item]
+  platform.complete = false
+  platform.confidence = 'low'
+  platform.score_confidence = 'low'
+  platform.confidence_reasons = [...new Set([
+    ...platform.confidence_reasons,
+    'snapshot_partial_capture',
+  ])]
+  return response
 }
 
 function withUnavailablePlatform(): BasketComparisonResponse {
@@ -164,13 +193,14 @@ const responseFields = [
 const requestItemFields = ['name', 'quantity'] as const satisfies readonly (keyof BasketItemRequest)[]
 const itemResultFields = [
   'requested_name', 'matched_name', 'quantity', 'unit_price', 'line_total', 'available',
+  'reason', 'availability_note',
 ] as const satisfies readonly (keyof BasketItemResult)[]
 const comparisonFields = [
   'cheapest_platform', 'best_overall_platform', 'best_deal_platform', 'savings',
   'savings_percentage', 'comparison_basis', 'winner_reason', 'winner_confidence',
 ] as const satisfies readonly (keyof BasketComparisonSummary)[]
 const platformFields = [
-  'platform', 'available', 'status', 'current_availability', 'latest_collection_status',
+  'platform', 'available', 'status', 'completeness_status', 'current_availability', 'latest_collection_status',
   'snapshot_id', 'snapshot_location', 'collected_at', 'age_minutes', 'freshness_status',
   'freshness_label', 'should_refresh', 'items', 'matched_items', 'missing_items',
   'item_subtotal', 'delivery_fee', 'delivery_fee_status', 'service_fee',
@@ -352,6 +382,20 @@ describe('comparison results', () => {
     expect(await screen.findByText('No platform has your full basket')).toBeInTheDocument()
     expect(screen.queryByText(/Savings:/)).not.toBeInTheDocument()
     expect(screen.queryByText('Cheaper on items')).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ['rejected_price', 'Price unavailable for this item'],
+    ['not_found_in_incomplete_capture', 'Not found. This menu was only partly captured.'],
+  ] as const)('shows the %s reason and partial-capture note', async (reason, message) => {
+    mockApiPost.mockResolvedValue(withPartialCaptureReason(reason))
+    renderCompare()
+
+    expect(await screen.findByText('Not a full match')).toBeInTheDocument()
+    const card = screen.getByRole('article', { name: 'Talabat comparison' })
+    expect(within(card).getByRole('note')).toHaveTextContent('This menu was only partly captured')
+    expect(within(card).getByText(message)).toBeInTheDocument()
+    expect(within(card).queryByText('Cheaper on items')).not.toBeInTheDocument()
   })
 
   it('uses a hand-written unavailable-platform case only for that unavailable state', async () => {

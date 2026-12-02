@@ -7,6 +7,7 @@ import type {
   BasketCurrentAvailability,
   BasketFreshnessStatus,
   BasketItemRequest,
+  BasketItemResult,
   BasketPlatformResult,
   BasketPlatformStatus,
   BasketTotalStatus,
@@ -148,6 +149,15 @@ function formatMoney(value: number | null): string {
   return value === null ? 'Not available' : `AED ${value.toFixed(2)}`
 }
 
+function missingItemReason(item: BasketItemResult): string | null {
+  switch (item.reason) {
+    case 'rejected_price': return 'Price unavailable for this item'
+    case 'not_found_in_incomplete_capture': return 'Not found. This menu was only partly captured.'
+    case null: return null
+    default: return assertNever(item.reason)
+  }
+}
+
 function platformWinnerMessage(response: BasketComparisonResponse): string {
   const completePlatforms = response.platforms.filter((platform) => platform.complete)
   if (completePlatforms.length === 0) return 'No platform has your full basket'
@@ -254,6 +264,9 @@ function PlatformCard({
       </header>
       <p className="platform-status">{platformStatusMessage(platform.status)}</p>
       <p>{availabilityMessage(platform.current_availability)}</p>
+      {platform.completeness_status === 'partial' ? (
+        <p className="partial-capture-note" role="note">This menu was only partly captured</p>
+      ) : null}
       <span className="freshness-badge">{freshnessMessage(platform.freshness_status)}</span>
       <p>{platform.collected_at ? `Checked ${relativeTime(platform.collected_at)}` : 'Never checked'}</p>
       <div className="handoff-actions">
@@ -290,6 +303,9 @@ function PlatformCard({
           <li key={`${item.requested_name}-${index}`}>
             <strong>{item.matched_name ?? item.requested_name}</strong>
             <span>Quantity: {item.quantity}</span>
+            {missingItemReason(item) ? (
+              <span className="missing-item-reason">{missingItemReason(item)}</span>
+            ) : null}
             <span>Unit price: {item.unit_price === null ? 'Price unavailable' : formatMoney(item.unit_price)}</span>
             <span>Line total: {item.line_total === null ? 'Price unavailable' : formatMoney(item.line_total)}</span>
           </li>

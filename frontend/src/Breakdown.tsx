@@ -12,6 +12,14 @@ function formatMoney(value: number | null): string {
   return value === null ? 'Not available' : `AED ${value.toFixed(2)}`
 }
 
+function missingItemReason(reason: BasketPlatformResult['items'][number]['reason']): string | null {
+  if (reason === 'rejected_price') return 'Price unavailable for this item'
+  if (reason === 'not_found_in_incomplete_capture') {
+    return 'Not found. This menu was only partly captured.'
+  }
+  return null
+}
+
 function comparisonPayload(
   restaurant: string,
   country: string,
@@ -40,6 +48,9 @@ function PlatformBreakdown({ platform, labelledBy }: { platform: BasketPlatformR
               ? `Menu data checked ${relativeTime(platform.collected_at)}`
               : 'Menu data has not been collected'}
           </p>
+          {platform.completeness_status === 'partial' ? (
+            <p className="partial-capture-note" role="note">This menu was only partly captured</p>
+          ) : null}
         </div>
       </header>
 
@@ -54,6 +65,9 @@ function PlatformBreakdown({ platform, labelledBy }: { platform: BasketPlatformR
           <li key={`${item.requested_name}-${index}`}>
             <span>{item.quantity} × {item.matched_name ?? item.requested_name}</span>
             <strong>{item.line_total === null ? 'Price unavailable' : formatMoney(item.line_total)}</strong>
+            {missingItemReason(item.reason) ? (
+              <small className="missing-item-reason">{missingItemReason(item.reason)}</small>
+            ) : null}
           </li>
         ))}
       </ul>

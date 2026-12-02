@@ -4,7 +4,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import Breakdown from './Breakdown'
 import fixtureJson from './test/fixtures/both-complete.json?raw'
-import type { BasketComparisonResponse } from './api/types'
+import type { BasketComparisonResponse, BasketItemReason } from './api/types'
 import { apiPost } from './api/client'
 import { BasketProvider, useBasket } from './store/BasketContext'
 import { SelectionProvider, useSelection } from './store/SelectionContext'
@@ -24,6 +24,45 @@ vi.mock('./api/client', () => ({
 
 const mockApiPost = vi.mocked(apiPost)
 const response = JSON.parse(fixtureJson) as BasketComparisonResponse
+
+function withPartialCaptureReasons(): BasketComparisonResponse {
+  const synthetic = structuredClone(response)
+  const platform = synthetic.platforms[0]
+  const rejectedReason: BasketItemReason = 'rejected_price'
+  const incompleteReason: BasketItemReason = 'not_found_in_incomplete_capture'
+  platform.completeness_status = 'partial'
+  platform.status = 'partial'
+  platform.complete = false
+  platform.items = [
+    {
+      requested_name: 'Rejected Bowl',
+      matched_name: null,
+      quantity: 1,
+      unit_price: null,
+      line_total: null,
+      available: false,
+      reason: rejectedReason,
+      availability_note: 'Price was rejected during collection',
+    },
+    {
+      requested_name: 'Not Captured Bowl',
+      matched_name: null,
+      quantity: 1,
+      unit_price: null,
+      line_total: null,
+      available: false,
+      reason: incompleteReason,
+      availability_note: 'Not found in an incomplete capture',
+    },
+  ]
+  platform.matched_items = []
+  platform.missing_items = platform.items
+  platform.confidence_reasons = [...new Set([
+    ...platform.confidence_reasons,
+    'snapshot_partial_capture',
+  ])]
+  return synthetic
+}
 
 function BreakdownHarness() {
   const { selection, selectLocation, selectRestaurant } = useSelection()
@@ -98,5 +137,15 @@ describe('Price breakdown', () => {
 
     fireEvent.keyDown(noonTab, { key: 'ArrowLeft' })
     expect(screen.getByRole('tab', { name: 'Talabat' })).toHaveAttribute('aria-selected', 'true')
+  })
+
+  it('shows partial capture and item-specific reasons from a synthetic API response', async () => {
+    mockApiPost.mockResolvedValue(withPartialCaptureReasons())
+    renderBreakdown()
+    const panel = await screen.findByRole('tabpanel', { name: 'Talabat' })
+
+    expect(within(panel).getByRole('note')).toHaveTextContent('This menu was only partly captured')
+    expect(within(panel).getByText('Price unavailable for this item')).toBeInTheDocument()
+    expect(within(panel).getByText('Not found. This menu was only partly captured.')).toBeInTheDocument()
   })
 })
