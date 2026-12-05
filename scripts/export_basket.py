@@ -38,6 +38,7 @@ CSV_COLUMNS = (
     "app_total",
     "notes",
 )
+INCOMPLETE_PLATFORM_NOTE = "incomplete on this platform in Cartly"
 
 
 def parse_args() -> argparse.Namespace:
@@ -104,6 +105,9 @@ def export_rows(response: dict[str, Any], basket_id: str) -> list[dict[str, Any]
                 f"{platform['platform']} returned a different number of item results "
                 "than the requested basket"
             )
+        platform_incomplete = any(
+            result["matched_name"] is None for result in platform["items"]
+        )
         for requested, result in zip(
             response["items"], platform["items"], strict=True
         ):
@@ -114,6 +118,10 @@ def export_rows(response: dict[str, Any], basket_id: str) -> list[dict[str, Any]
                 note = f"Matched as {matched_name}"
             else:
                 note = ""
+            if platform_incomplete:
+                note = "; ".join(
+                    part for part in (note, INCOMPLETE_PLATFORM_NOTE) if part
+                )
             rows.append(
                 {
                     "basket_id": basket_id,
@@ -133,14 +141,15 @@ def export_rows(response: dict[str, Any], basket_id: str) -> list[dict[str, Any]
                     "app_unit_price": "",
                     "cartly_subtotal": (
                         ""
-                        if platform["item_subtotal"] is None
+                        if platform_incomplete or platform["item_subtotal"] is None
                         else platform["item_subtotal"]
                     ),
                     "app_subtotal": "",
                     "app_pre_discount_subtotal": "",
                     "cartly_service_fee_estimate": (
                         ""
-                        if platform["service_fee_estimate"] is None
+                        if platform_incomplete
+                        or platform["service_fee_estimate"] is None
                         else platform["service_fee_estimate"]
                     ),
                     "app_service_fee": "",

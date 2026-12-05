@@ -32,6 +32,7 @@ NOT_FOUND_PATTERNS = (
     "app item unavailable",
     "item unavailable in app",
 )
+INCOMPLETE_CARTLY_PLATFORM_NOTE = "incomplete on this platform in cartly"
 
 
 def parse_args() -> argparse.Namespace:
@@ -202,6 +203,13 @@ def _is_explicit_app_miss(row: dict[str, Any]) -> bool:
     return any(pattern in notes for pattern in NOT_FOUND_PATTERNS)
 
 
+def _is_incomplete_cartly_platform(rows: list[dict[str, Any]]) -> bool:
+    return any(
+        INCOMPLETE_CARTLY_PLATFORM_NOTE in row.get("notes", "").casefold()
+        for row in rows
+    )
+
+
 def _item_metrics(
     lines: list[str], rows: list[dict[str, Any]], platform_key: str
 ) -> None:
@@ -269,12 +277,20 @@ def _basket_metric_values(
     platform_key: str,
     cartly_field: str,
     app_field: str,
-) -> tuple[list[tuple[str, Decimal, Decimal]], int, int]:
+) -> tuple[list[tuple[str, Decimal, Decimal]], int, int, int, int]:
     values: list[tuple[str, Decimal, Decimal]] = []
     excluded_observations = 0
     excluded_rows = 0
+    incomplete_observations = 0
+    incomplete_rows = 0
     for (basket_id, key), group in groups.items():
         if key != platform_key:
+            continue
+        if _is_incomplete_cartly_platform(group):
+            excluded_observations += 1
+            excluded_rows += len(group)
+            incomplete_observations += 1
+            incomplete_rows += len(group)
             continue
         cartly, cartly_conflict, _ = _basket_value(group, cartly_field)
         app, app_conflict, _ = _basket_value(group, app_field)
@@ -283,7 +299,13 @@ def _basket_metric_values(
             excluded_rows += len(group)
             continue
         values.append((basket_id, cartly, app))
-    return values, excluded_observations, excluded_rows
+    return (
+        values,
+        excluded_observations,
+        excluded_rows,
+        incomplete_observations,
+        incomplete_rows,
+    )
 
 
 def _error_summary(
@@ -305,9 +327,13 @@ def _basket_and_fee_metrics(
     lines: list[str], groups: dict[tuple[str, str], list[dict[str, Any]]], platform_key: str,
 ) -> None:
     label = _platform_label(platform_key)
-    subtotal_pairs, subtotal_excluded, subtotal_excluded_rows = _basket_metric_values(
-        groups, platform_key, "cartly_subtotal", "app_subtotal"
-    )
+    (
+        subtotal_pairs,
+        subtotal_excluded,
+        subtotal_excluded_rows,
+        subtotal_incomplete,
+        subtotal_incomplete_rows,
+    ) = _basket_metric_values(groups, platform_key, "cartly_subtotal", "app_subtotal")
     errors = [abs(cartly - app) for _, cartly, app in subtotal_pairs]
     exact = sum(cartly == app for _, cartly, app in subtotal_pairs)
     median_error = Decimal(str(median(errors))) if errors else None
@@ -316,7 +342,11 @@ def _basket_and_fee_metrics(
         f"- **Basket subtotal:** exact match {_proportion(exact, len(subtotal_pairs))}; "
         f"median absolute error {_money(median_error)}, max "
         f"{_money(max_error)} (n={len(subtotal_pairs)} basket-platform observations; "
-        f"excluded observations={subtotal_excluded}, source item rows={subtotal_excluded_rows}; "
+        f"excluded observations={subtotal_excluded} "
+        f"(incomplete on this platform in Cartly={subtotal_incomplete}, "
+        f"other blank/conflicting values={subtotal_excluded - subtotal_incomplete}); "
+        f"source item rows={subtotal_excluded_rows}, including "
+        f"{subtotal_incomplete_rows} rows from incomplete platforms; "
         f"rows with either subtotal blank={_blank_source_rows(groups, platform_key, ('cartly_subtotal', 'app_subtotal'))})."
     )
 
@@ -329,8 +359,19 @@ def _basket_and_fee_metrics(
     cartly_excluded = 0
     rule_excluded_rows = 0
     cartly_excluded_rows = 0
+    rule_incomplete = cartly_incomplete = 0
+    incomplete_fee_rows = 0
     for (basket_id, key), group in groups.items():
         if key != platform_key:
+            continue
+        if _is_incomplete_cartly_platform(group):
+            rule_excluded += 1
+            cartly_excluded += 1
+            rule_excluded_rows += len(group)
+            cartly_excluded_rows += len(group)
+            rule_incomplete += 1
+            cartly_incomplete += 1
+            incomplete_fee_rows += len(group)
             continue
         subtotal, subtotal_conflict, _ = _basket_value(group, "app_pre_discount_subtotal")
         actual_fee, fee_conflict, _ = _basket_value(group, "app_service_fee")
@@ -364,15 +405,20 @@ def _basket_and_fee_metrics(
         f"- **Service fee rule accuracy** (recomputed from app pre-discount subtotal): "
         f"exact {_proportion(rule_exact, len(rule_pairs))}; median/max absolute error "
         f"{rule_median}/{rule_max} (n={len(rule_pairs)}; excluded observations="
-        f"{rule_excluded}, source item rows={rule_excluded_rows}; rows with blank "
+        f"{rule_excluded} (incomplete on this platform in Cartly={rule_incomplete}, "
+        f"other blank/conflicting values={rule_excluded - rule_incomplete}); "
+        f"source item rows={rule_excluded_rows}; "
         f"pre-discount subtotal or app fee={_blank_source_rows(groups, platform_key, ('app_pre_discount_subtotal', 'app_service_fee'))}; unsupported platforms="
         f"{unsupported})."
     )
     lines.append(
         f"- **Cartly service-fee estimate error:** exact {_proportion(cartly_exact, len(cartly_fee_pairs))}; "
         f"median/max absolute error {cartly_median}/{cartly_max} "
-        f"(n={len(cartly_fee_pairs)}; excluded observations={cartly_excluded}, "
-        f"source item rows={cartly_excluded_rows}; rows with blank Cartly estimate "
+        f"(n={len(cartly_fee_pairs)}; excluded observations={cartly_excluded} "
+        f"(incomplete on this platform in Cartly={cartly_incomplete}, "
+        f"other blank/conflicting values={cartly_excluded - cartly_incomplete}); "
+        f"source item rows={cartly_excluded_rows}, including "
+        f"{incomplete_fee_rows} rows from incomplete platforms; "
         f"or app fee={_blank_source_rows(groups, platform_key, ('cartly_service_fee_estimate', 'app_service_fee'))})."
     )
     for case_name, selected in (
@@ -395,10 +441,21 @@ def _verdict_metrics(
         by_basket[basket_id][platform_key] = group
 
     agreements = disagreements = ties = incomplete = incomplete_rows = 0
+    incomplete_cartly = incomplete_cartly_rows = 0
     for platforms in by_basket.values():
         if any(key not in platforms for key in expected):
             continue
         pair_groups = [platforms[key] for key in expected]
+        if any(_is_incomplete_cartly_platform(group) for group in pair_groups):
+            incomplete += 1
+            incomplete_rows += sum(len(group) for group in pair_groups)
+            incomplete_cartly += 1
+            incomplete_cartly_rows += sum(
+                len(group)
+                for group in pair_groups
+                if _is_incomplete_cartly_platform(group)
+            )
+            continue
         basket_totals: dict[str, dict[str, Decimal]] = {}
         complete = True
         for platform_key, group in zip(expected, pair_groups, strict=True):
@@ -438,7 +495,9 @@ def _verdict_metrics(
     lines.extend(
         [
             f"- Complete on both Talabat and Noon Food: n={complete_n}; excluded "
-            f"incomplete baskets={incomplete}, source item rows={incomplete_rows}.",
+            f"incomplete baskets={incomplete}, source item rows={incomplete_rows}; "
+            f"explicitly incomplete on a Cartly platform={incomplete_cartly} "
+            f"({incomplete_cartly_rows} rows).",
             f"- Agreements (same cheaper platform): {_proportion(agreements, decisive)}.",
             f"- Disagreements (including a tie on only one side): {disagreements} "
             f"(n={complete_n}; proportion {_proportion(disagreements, complete_n)}).",
